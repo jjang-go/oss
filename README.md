@@ -1,0 +1,112 @@
+# OSS — 통합 Object Storage 관리 모노레포
+
+여러 CSP의 Object Storage(AWS S3, S3 호환 스토리지 및 향후 타 CSP)를 단일 공용 Go 패키지(`pkg/ossfs`) 위에 올려 CLI, TUI, 웹, 데스크톱 앱, OS 파일 탐색기 마운트로 관리하는 프로젝트다.
+
+단계별 로드맵과 기능 명세는 [docs/ROADMAP.md](./docs/ROADMAP.md)에서 확인할 수 있다.
+
+## 목적과 주요 기능
+
+현재 **Phase 1 (MVP)** 범위가 구현되어 있다.
+
+- **독립 공용 패키지(`pkg/ossfs`)**: CLI·웹·GUI 의존성이 없는 순수 Go 인터페이스로 `Store`, 선택 기능(`ServerSideCopier`, `BatchDeleter`, `Presigner`), Go 표준 `io/fs.FS` 어댑터(`AsIOFS`), 드라이버 레지스트리, 미들웨어(`WithLogging`, `WithRetry`, `WithProgress`)를 제공한다.
+- **AWS S3 / S3 호환 드라이버(`driver/s3`)**: AWS SDK for Go v2 기반으로 `s3`와 `s3-compat`(MinIO, Cloudflare R2, Garage, RustFS 등)을 지원한다. `s3-compat`은 경로 스타일 주소 지정과 `RequestChecksumCalculationWhenRequired` 옵션을 기본 적용해 비호환 501 오류를 피한다.
+- **최소 데이터 이동 동기화**: `AutoStrategy`(크기 → SHA-256 → 단일 파트 MD5 ETag → 멀티파트 ETag → 크기+수정 시각), `ETagStrategy`, `SizeModTimeStrategy`로 변경된 파일만 전송하고, 다운로드 시 임시 파일 검증 후 원자적 교체로 손상을 방지한다.
+- **Cobra + Viper CLI(`cmd/oss`)**: YAML 설정 파일과 `OSS_*` 환경 변수 프로파일 관리(비밀키 마스킹), 조회, 복사, 삭제, 증분 동기화를 제공한다.
+
+### 예정 단계
+
+- **Phase 2**: Bubbletea TUI 및 무중계 우선 마이그레이션 엔진([명세](./docs/specs/phase2-tui-migration.md))
+- **Phase 3**: Echo v5 REST + SSE 서버, React + Tailwind + shadcn/ui 웹 UI, Wails 데스크톱 앱([명세](./docs/specs/phase3-web-desktop.md))
+- **Phase 4**: OS 파일 탐색기 마운트([명세](./docs/specs/phase4-mount.md))
+
+## 사전 요구사항
+
+- Go 1.27.5 이상
+- (선택) AWS S3 또는 S3 호환 스토리지 접속 정보
+
+## 설치 방법
+
+저장소를 받은 뒤 `cmd/oss` 바이너리를 빌드한다.
+
+```sh
+git clone https://github.com/jjang-go/oss.git
+cd oss
+make build
+```
+
+빌드된 바이너리는 `bin/oss`에 생성된다. 테스트와 정적 검사는 아래 명령으로 실행한다.
+
+```sh
+make vet
+make test-race
+```
+
+## 사용 예시
+
+### 1. 설정 파일(`oss.yaml` 또는 `~/.config/oss/config.yaml`)
+
+```yaml
+default_profile: minio
+profiles:
+  aws-prod:
+    driver: s3
+    bucket: my-prod-bucket
+    region: ap-northeast-2
+  minio:
+    driver: s3-compat
+    bucket: dev-bucket
+    endpoint: http://localhost:9000
+    access_key: <ACCESS_KEY>
+    secret_key: <SECRET_KEY>
+    use_path_style: true
+    part_size_mb: 8
+    concurrency: 4
+```
+
+### 2. CLI 명령 예시
+
+```sh
+# 프로파일 확인 (비밀키·세션토큰은 "***"로 마스킹됨)
+./bin/oss profile list
+./bin/oss profile show minio
+
+# 목록 및 메타데이터 조회
+./bin/oss ls docs/
+./bin/oss ls --recursive
+./bin/oss stat docs/hello.txt
+
+# 단일 파일 복사 (로컬 ↔ 원격, 또는 원격 간 서버사이드 복사)
+./bin/oss cp ./hello.txt remote:docs/hello.txt
+./bin/oss cp oss://docs/hello.txt ./hello.txt
+./bin/oss cp remote:docs/hello.txt remote:backup/hello.txt
+
+# 체크섬/ETag 기반 증분 디렉터리 동기화
+./bin/oss sync ./local-dir remote:backup --dry-run
+./bin/oss sync ./local-dir remote:backup --strategy auto --delete
+
+# 삭제
+./bin/oss rm docs/hello.txt
+./bin/oss rm --prefix backup/old/
+```
+
+### 3. `pkg/ossfs` 라이브러리 단독 사용 예시
+
+```go
+import (
+	"context"
+	"github.com/jjang-go/oss/pkg/ossfs"
+	_ "github.com/jjang-go/oss/pkg/ossfs/driver/s3"
+)
+
+store, err := ossfs.Open(ctx, ossfs.DriverConfig{
+	Driver:   "s3-compat",
+	Bucket:   "dev-bucket",
+	Endpoint: "http://localhost:9000",
+})
+```
+
+## 문서
+
+- [아키텍처 지도](./ARCHITECTURE.md)
+- [로드맵](./docs/ROADMAP.md)
+- [Phase 1 명세](./docs/specs/phase1-core-cli.md)

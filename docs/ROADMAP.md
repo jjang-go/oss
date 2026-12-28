@@ -1,0 +1,47 @@
+# OSS 프로젝트 로드맵
+
+- 작성일: 2026-12-28
+- 마지막 점검: 2026-12-28
+
+## 비전
+
+여러 CSP의 Object Storage(AWS S3, S3 호환 스토리지 및 향후 GCS, Azure Blob 등)를 **단일 코어 라이브러리(`pkg/ossfs`)** 위에 올려 CLI, TUI, 웹, 데스크톱 앱, OS 파일 탐색기 마운트까지 일관된 인터페이스로 관리하는 모노레포 프로젝트다.
+
+## 아키텍처 원칙
+
+1. **코어 독립성**: `pkg/ossfs`는 순수 Go 패키지로 유지하며 CLI(`cobra`/`viper`), TUI(`bubbletea`), HTTP(`echo/v5`), 데스크톱(`wails`) 의존성을 갖지 않는다. 외부에서 단독 임포트해 재가공할 수 있어야 한다.
+2. **얇은 서피스 어댑터**: 각 사용자 인터페이스(CLI, TUI, 웹, 데스크톱, 마운트)는 유스케이스를 중복 구현하지 않고 `pkg/ossfs`와 공용 서비스 계층을 호출하는 얇은 어댑터로 구성한다.
+3. **최소 데이터 이동**: 업로드·다운로드·동기화는 SHA-256, 단일 파트 MD5 ETag, 멀티파트 ETag, 크기+수정 시각 순서의 계층적 비교 전략으로 변경된 파일만 전송한다.
+4. **서버 무중계 우선 마이그레이션**: CSP 간 또는 리전 간 이전은 동일 CSP 서버사이드 복사 → 타겟 CSP 매니지드 Pull 오케스트레이션 → 클라우드 근접 워커 병렬 스트리밍 순으로 처리한다.
+5. **SSoT 명세 관리**: 각 단계의 요구사항·시나리오·성공 기준은 `docs/specs/`의 명세 문서가 단일 진실 공급원(SSoT)이다. 미결 사항은 `[확인 필요: 질문]`으로 남긴다.
+
+## 단계별 로드맵
+
+| 단계 | 상태 | 목표 | 핵심 산출물 | 명세 |
+| --- | --- | --- | --- | --- |
+| **Phase 1 (MVP)** | 완료 | 공용 `pkg/ossfs` 코어 + AWS S3 / S3 호환 드라이버 + 증분 동기화 + CLI | `pkg/ossfs`, `driver/memory`, `driver/s3`, `internal/config`, `cmd/oss` | [phase1-core-cli.md](./specs/phase1-core-cli.md) |
+| **Phase 2** | 초안 | Bubbletea TUI 및 무중계 우선 마이그레이션 엔진 | TUI 탐색기·전송 뷰어, 마이그레이션 전략 엔진, `oss worker` | [phase2-tui-migration.md](./specs/phase2-tui-migration.md) |
+| **Phase 3** | 초안 | 웹 UI 및 Wails 데스크톱 앱 | `cmd/oss-server`(Echo v5), `web/`(React+Tailwind+shadcn/ui), `desktop/`(Wails) | [phase3-web-desktop.md](./specs/phase3-web-desktop.md) |
+| **Phase 4** | 초안 | OS 파일 탐색기 마운트 | `cmd/oss-mount`(Linux FUSE, macOS NFS/WebDAV 브리지 또는 FUSE-T, Windows WinFsp) | [phase4-mount.md](./specs/phase4-mount.md) |
+
+## 의존 순서
+
+```text
+Phase 1 (pkg/ossfs + S3/S3-compat + 증분 sync + CLI)
+   ├── Phase 2 (TUI + 마이그레이션 엔진)
+   ├── Phase 3 (Echo v5 API + Web UI + Wails 앱)
+   └── Phase 4 (OS 마운트 데몬)
+```
+
+Phase 1의 `pkg/ossfs` 인터페이스가 안정화되면 Phase 2, 3, 4는 공통 코어 위에서 병행 진행할 수 있다.
+
+## 디렉터리 구조
+
+- `pkg/ossfs/`: 외부 재사용 가능한 Object Storage 공용 패키지 및 드라이버(`driver/memory`, `driver/s3`)
+- `internal/config/`: Viper 기반 프로파일·환경 변수 설정 로더
+- `cmd/oss/`: Cobra CLI 진입점
+- `cmd/oss-server/`: Phase 3 Echo v5 API 서버 예약 디렉터리
+- `cmd/oss-mount/`: Phase 4 파일 탐색기 마운트 데몬 예약 디렉터리
+- `web/`: Phase 3 React + Tailwind + shadcn/ui 웹 프론트엔드 예약 디렉터리
+- `desktop/`: Phase 3 Wails 데스크톱 앱 예약 디렉터리
+- `docs/`: 로드맵 및 단계별 SSoT 기능 명세
