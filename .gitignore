@@ -1,0 +1,25 @@
+# 비밀 파일 (dev-harness)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.dist
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+
+# 빌드 산출물 및 OS·로컬 도구 파일
+bin/
+.DS_Store
+.codegraph/
+.omc/
+.claude/.cc-writes/
+.claude/settings.local.json
