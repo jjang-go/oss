@@ -1,0 +1,296 @@
+package s3_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jjang-go/oss/pkg/ossfs"
+	s3driver "github.com/jjang-go/oss/pkg/ossfs/driver/s3"
+)
+
+func TestS3CompatDriverOperations(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		sawPathStyle    bool
+		sawContentMD5   string
+		sawSHA256Meta   string
+		sawCRC32Header  bool
+		sawUploadParts  int
+		sawAbort        bool
+		sawCopySource   string
+		sawDeleteBatch  bool
+		lastPutBody     []byte
+		lastPutETag     string
+		storedMultipart string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if strings.HasPrefix(r.URL.Path, "/my-bucket/") || r.URL.Path == "/my-bucket" {
+			sawPathStyle = true
+		}
+		if r.Header.Get("X-Amz-Checksum-Crc32") != "" {
+			sawCRC32Header = true
+		}
+
+		key := strings.TrimPrefix(r.URL.Path, "/my-bucket/")
+		q := r.URL.Query()
+
+		switch {
+		// ListObjectsV2
+		case r.Method == http.MethodGet && q.Get("list-type") == "2":
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>my-bucket</Name>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>hello.txt</Key>
+    <LastModified>2026-12-28T00:00:00.000Z</LastModified>
+    <ETag>"`+lastPutETag+`"</ETag>
+    <Size>5</Size>
+    <StorageClass>STANDARD</StorageClass>
+  </Contents>
+  <CommonPrefixes>
+    <Prefix>sub/</Prefix>
+  </CommonPrefixes>
+</ListBucketResult>`)
+			return
+
+		// DeleteObjects (일괄 삭제)
+		case r.Method == http.MethodPost && q.Has("delete"):
+			sawDeleteBatch = true
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Deleted><Key>a.txt</Key></Deleted>
+  <Deleted><Key>b.txt</Key></Deleted>
+</DeleteResult>`)
+			return
+
+		// CreateMultipartUpload
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Bucket>my-bucket</Bucket>
+  <Key>`+key+`</Key>
+  <UploadId>upload-123</UploadId>
+</InitiateMultipartUploadResult>`)
+			return
+
+		// UploadPart
+		case r.Method == http.MethodPut && q.Get("uploadId") == "upload-123" && q.Get("partNumber") != "":
+			sawUploadParts++
+			body, _ := io.ReadAll(r.Body)
+			sum := md5.Sum(body)
+			w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:])+`"`)
+			w.WriteHeader(http.StatusOK)
+			return
+
+		// CompleteMultipartUpload
+		case r.Method == http.MethodPost && q.Get("uploadId") == "upload-123":
+			storedMultipart = "0123456789abcdef0123456789abcdef-2"
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Bucket>my-bucket</Bucket>
+  <Key>`+key+`</Key>
+  <ETag>"`+storedMultipart+`"</ETag>
+</CompleteMultipartUploadResult>`)
+			return
+
+		// AbortMultipartUpload
+		case r.Method == http.MethodDelete && q.Get("uploadId") == "upload-123":
+			sawAbort = true
+			w.WriteHeader(http.StatusNoContent)
+			return
+
+		// CopyObject
+		case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":
+			sawCopySource = r.Header.Get("X-Amz-Copy-Source")
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<CopyObjectResult>
+  <LastModified>2026-12-28T00:00:00.000Z</LastModified>
+  <ETag>"`+lastPutETag+`"</ETag>
+</CopyObjectResult>`)
+			return
+
+		// PutObject
+		case r.Method == http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			lastPutBody = body
+			sum := md5.Sum(body)
+			lastPutETag = hex.EncodeToString(sum[:])
+			sawContentMD5 = r.Header.Get("Content-MD5")
+			sawSHA256Meta = r.Header.Get("X-Amz-Meta-" + ossfs.MetaKeySHA256)
+			w.Header().Set("ETag", `"`+lastPutETag+`"`)
+			w.WriteHeader(http.StatusOK)
+			return
+
+		// HeadObject
+		case r.Method == http.MethodHead:
+			if key == "missing.txt" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", `"`+lastPutETag+`"`)
+			w.Header().Set("Content-Length", "5")
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Last-Modified", time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC).Format(http.TimeFormat))
+			if sawSHA256Meta != "" {
+				w.Header().Set("X-Amz-Meta-"+ossfs.MetaKeySHA256, sawSHA256Meta)
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+
+		// GetObject
+		case r.Method == http.MethodGet:
+			if key == "missing.txt" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", `"`+lastPutETag+`"`)
+			w.Header().Set("Content-Length", "5")
+			_, _ = w.Write(lastPutBody)
+			return
+
+		// DeleteObject
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	// 레지스트리를 통한 s3-compat 드라이버 생성
+	ctx := context.Background()
+	store, err := ossfs.Open(ctx, ossfs.DriverConfig{
+		Driver:    "s3-compat",
+		Bucket:    "my-bucket",
+		Endpoint:  srv.URL,
+		AccessKey: "test-access",
+		SecretKey: "test-secret",
+	})
+	if err != nil {
+		t.Fatalf("ossfs.Open(s3-compat) 실패: %v", err)
+	}
+	_ = s3driver.Options{} // 드라이버 init 등록 보장
+
+	// 1. 단일 PutObject 검증 (Content-MD5, oss-sha256 메타데이터, 자동 CRC32 비활성화)
+	payload := []byte("hello")
+	md5Sum := md5.Sum(payload)
+	wantMD5B64 := base64.StdEncoding.EncodeToString(md5Sum[:])
+	shaSum := sha256.Sum256(payload)
+	wantSHAHex := hex.EncodeToString(shaSum[:])
+
+	info, err := store.Put(ctx, "hello.txt", bytes.NewReader(payload), ossfs.PutOptions{
+		ContentLength:  int64(len(payload)),
+		ContentMD5:     hex.EncodeToString(md5Sum[:]),
+		ChecksumSHA256: wantSHAHex,
+		ContentType:    "text/plain",
+	})
+	if err != nil {
+		t.Fatalf("Put 실패: %v", err)
+	}
+	if !sawPathStyle {
+		t.Fatalf("s3-compat 기본값은 UsePathStyle=true여야 함")
+	}
+	if sawCRC32Header {
+		t.Fatalf("s3-compat에서는 자동 X-Amz-Checksum-Crc32 헤더가 비활성화되어야 함")
+	}
+	if sawContentMD5 != wantMD5B64 {
+		t.Fatalf("Content-MD5 불일치: got=%q want=%q", sawContentMD5, wantMD5B64)
+	}
+	if sawSHA256Meta != wantSHAHex || info.Checksums.SHA256 != wantSHAHex {
+		t.Fatalf("oss-sha256 메타데이터 불일치: header=%q info=%q", sawSHA256Meta, info.Checksums.SHA256)
+	}
+
+	// 2. Stat & 404 → ErrNotFound
+	st, err := store.Stat(ctx, "hello.txt")
+	if err != nil || st.Size != 5 || st.Checksums.SHA256 != wantSHAHex {
+		t.Fatalf("Stat 결과 오류: st=%+v err=%v", st, err)
+	}
+	if _, err := store.Stat(ctx, "missing.txt"); !errors.Is(err, ossfs.ErrNotFound) {
+		t.Fatalf("404 HeadObject는 ErrNotFound여야 함: %v", err)
+	}
+
+	// 3. List
+	page, err := store.List(ctx, ossfs.ListOptions{})
+	if err != nil || len(page.Objects) != 1 || len(page.Prefixes) != 1 || page.Prefixes[0] != "sub/" {
+		t.Fatalf("List 결과 오류: page=%+v err=%v", page, err)
+	}
+
+	// 4. Get
+	rc, _, err := store.Get(ctx, "hello.txt", ossfs.GetOptions{RangeEnd: -1})
+	if err != nil {
+		t.Fatalf("Get 실패: %v", err)
+	}
+	gotBody, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(gotBody) != "hello" {
+		t.Fatalf("Get 본문 불일치: %q", string(gotBody))
+	}
+
+	// 5. Multipart Put (5MiB 초과 → 2파트)
+	bigData := bytes.Repeat([]byte("A"), int(ossfs.MinPartSize)+1024)
+	mpInfo, err := store.Put(ctx, "big.bin", bytes.NewReader(bigData), ossfs.PutOptions{
+		PartSize: ossfs.MinPartSize,
+	})
+	if err != nil {
+		t.Fatalf("멀티파트 Put 실패: %v", err)
+	}
+	if sawUploadParts != 2 || mpInfo.MultipartPartCount != 2 || sawAbort {
+		t.Fatalf("멀티파트 상태 오류: parts=%d mpInfo=%+v abort=%v", sawUploadParts, mpInfo, sawAbort)
+	}
+
+	// 6. Copy / DeleteBatch / Presign / Delete
+	copier, ok := ossfs.AsServerSideCopier(store)
+	if !ok {
+		t.Fatalf("ServerSideCopier 미지원")
+	}
+	if _, err := copier.Copy(ctx, "hello.txt", "copy.txt", ossfs.CopyOptions{}); err != nil {
+		t.Fatalf("Copy 실패: %v", err)
+	}
+	if !strings.Contains(sawCopySource, "my-bucket/hello.txt") {
+		t.Fatalf("CopySource 헤더 오류: %q", sawCopySource)
+	}
+
+	bd, ok := ossfs.AsBatchDeleter(store)
+	if !ok {
+		t.Fatalf("BatchDeleter 미지원")
+	}
+	if delErrs, err := bd.DeleteBatch(ctx, []string{"a.txt", "b.txt"}); err != nil || len(delErrs) != 0 || !sawDeleteBatch {
+		t.Fatalf("DeleteBatch 실패: err=%v delErrs=%v saw=%v", err, delErrs, sawDeleteBatch)
+	}
+
+	presigner, ok := ossfs.AsPresigner(store)
+	if !ok {
+		t.Fatalf("Presigner 미지원")
+	}
+	u, err := presigner.PresignGet(ctx, "hello.txt", 5*time.Minute)
+	if err != nil || !strings.Contains(u, "X-Amz-Signature=") {
+		t.Fatalf("PresignGet 실패: url=%q err=%v", u, err)
+	}
+
+	if err := store.Delete(ctx, "hello.txt"); err != nil {
+		t.Fatalf("Delete 실패: %v", err)
+	}
+}
