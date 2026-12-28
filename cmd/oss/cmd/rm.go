@@ -12,14 +12,14 @@ func newRmCmd(opts *Options) *cobra.Command {
 	var prefix string
 
 	rmCmd := &cobra.Command{
-		Use:   "rm [객체키...]",
-		Short: "객체 삭제 또는 --prefix로 일괄 삭제",
+		Use:   "rm [key...]",
+		Short: "Delete objects or batch-delete with --prefix",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if prefix == "" && len(args) == 0 {
-				return fmt.Errorf("삭제할 객체 키 또는 --prefix를 지정하세요")
+				return fmt.Errorf("specify object keys or --prefix to delete")
 			}
 
-			store, _, err := opts.openStore(cmd.Context())
+			store, _, _, loc, err := opts.openStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -59,7 +59,7 @@ func newRmCmd(opts *Options) *cobra.Command {
 			}
 
 			if len(keys) == 0 {
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), "삭제할 객체가 없습니다.")
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), loc.T("cli.rm.empty"))
 				return err
 			}
 
@@ -83,24 +83,28 @@ func newRmCmd(opts *Options) *cobra.Command {
 				}
 			}
 
+			deletedCount := len(keys) - len(delErrs)
 			if opts.JSONOutput {
 				return writeJSON(cmd.OutOrStdout(), struct {
 					Deleted int `json:"deleted"`
 					Failed  int `json:"failed"`
 				}{
-					Deleted: len(keys) - len(delErrs),
+					Deleted: deletedCount,
 					Failed:  len(delErrs),
 				})
 			}
 
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "삭제 완료: %d건 (실패: %d건)\n", len(keys)-len(delErrs), len(delErrs))
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), loc.T("cli.rm.summary", map[string]any{
+				"Deleted": deletedCount,
+				"Failed":  len(delErrs),
+			}))
 			if len(delErrs) > 0 {
-				return fmt.Errorf("%s 삭제 실패: %w", delErrs[0].Key, delErrs[0].Err)
+				return fmt.Errorf("failed to delete %s: %w", delErrs[0].Key, delErrs[0].Err)
 			}
 			return nil
 		},
 	}
 
-	rmCmd.Flags().StringVar(&prefix, "prefix", "", "해당 프리픽스 아래 모든 객체를 일괄 삭제")
+	rmCmd.Flags().StringVar(&prefix, "prefix", "", "Delete all objects under the given prefix")
 	return rmCmd
 }

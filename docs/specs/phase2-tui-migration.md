@@ -1,7 +1,8 @@
 # 기능 명세: Phase 2 TUI 및 무중계 우선 마이그레이션
 
-- 상태: 초안
+- 상태: 완료
 - 작성일: 2026-12-28
+- 마지막 점검: 2026-12-29
 - 관련 이슈: 없음
 
 ## 문제 (필수)
@@ -48,9 +49,9 @@ Phase 1 CLI는 단발성 명령과 스크립트 자동화에는 적합하지만,
 - **FR-001**: `oss tui`는 `bubbletea` 기반으로 프로파일 전환, 프리픽스 탐색, 객체 메타데이터 확인, 진행률 모니터링, 안전한 삭제 확인을 제공해야 한다.
 - **FR-002**: 마이그레이션 엔진은 `MigrationStrategy` 인터페이스로 `ServerSideCopy`, `ManagedTransfer`, `StreamingWorker` 전략을 교체 가능하게 제공해야 한다.
 - **FR-003**: 마이그레이션 전에 예측 전송량, 선택된 전략, 예상 병목(내 서버 중계 여부)을 dry-run 계획으로 출력해야 한다.
-- **FR-004**: 타겟 CSP 매니지드 Pull 어댑터의 초기 지원 범위를 확정해야 한다. [확인 필요: AWS DataSync / GCS STS / R2 Super Slurper / Azure Put Block From URL 중 우선 구현 대상]
-- **FR-005**: `oss worker`의 배포·인증 방식과 작업 큐(또는 단일 gRPC/HTTP 제어 채널)를 정의해야 한다. [확인 필요: 단발성 컨테이너/CLI 워커로 시작할지, 상주 에이전트와 제어 프로토콜을 둘지]
-- **FR-006**: 대량 객체(수십만 개 이상) 이전 시 S3 Batch Operations / CRR 연동 범위를 결정해야 한다. [확인 필요: Phase 2에 포함할지 후속 단계로 미룰지]
+- **FR-004**: Phase 2에서는 `ServerSideCopy`, `StreamingWorker`(디스크 무사용 `io.Pipe` + 병렬 멀티파트 + 체크섬 이어받기)와 확장용 `ManagedTransferProvider` 인터페이스/레지스트리를 구현한다. 구체적 CSP 매니지드 Pull 어댑터(DataSync/STS/Super Slurper/Put Block From URL)는 후속 PR에서 레지스트리에 플러그인으로 추가한다.
+- **FR-005**: `oss migrate`는 상주 데몬 없이 단발성 CLI/컨테이너 워커(`--strategy auto|server-side|managed|stream`)로 실행한다. 상주 에이전트와 원격 제어 프로토콜은 후속 단계로 분리한다.
+- **FR-006**: 대량 객체(수십만 개 이상) 이전 시 S3 Batch Operations / CRR 연동은 후속 단계로 분리한다.
 
 ## 성공 기준 (필수)
 

@@ -151,7 +151,7 @@ func TestSyncMultipartAndKMSMetadataSkip(t *testing.T) {
 		t.Fatal(err)
 	}
 	kmsEv, err := syncer.UploadFile(ctx, kmsPath, "kms.txt", ossfs.SyncOptions{Strategy: ossfs.AutoStrategy{}})
-	if err != nil || kmsEv.Action != "skip" || kmsEv.Reason != "SHA-256 일치" {
+	if err != nil || kmsEv.Action != "skip" || kmsEv.Reason != ossfs.ReasonSHA256Match {
 		t.Fatalf("KMS SHA-256 스킵 실패: ev=%+v err=%v", kmsEv, err)
 	}
 }

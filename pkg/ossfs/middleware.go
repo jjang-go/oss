@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"math"
 	"time"
 )
@@ -24,10 +23,10 @@ func Chain(base Store, mws ...Middleware) Store {
 	return wrapped
 }
 
-// WithLogging은 각 Store 호출의 키, 소요 시간, 오류를 slog로 기록하는 미들웨어를 반환한다.
-func WithLogging(logger *slog.Logger) Middleware {
+// WithLogging은 각 Store 호출의 키, 소요 시간, 오류를 Logger 인터페이스로 기록하는 미들웨어를 반환한다.
+func WithLogging(logger Logger) Middleware {
 	if logger == nil {
-		logger = slog.Default()
+		logger = NopLogger{}
 	}
 	return func(next Store) Store {
 		return &loggingStore{next: next, logger: logger}
@@ -36,7 +35,7 @@ func WithLogging(logger *slog.Logger) Middleware {
 
 type loggingStore struct {
 	next   Store
-	logger *slog.Logger
+	logger Logger
 }
 
 func (s *loggingStore) Unwrap() Store { return s.next }
@@ -80,10 +79,19 @@ func (s *loggingStore) Close() error { return s.next.Close() }
 
 func (s *loggingStore) log(op, key string, dur time.Duration, err error) {
 	if err != nil {
-		s.logger.Debug("ossfs 작업 실패", "op", op, "key", key, "duration", dur, "error", err)
+		s.logger.Debug("ossfs operation failed",
+			String("op", op),
+			String("key", key),
+			Duration("duration", dur),
+			Err(err),
+		)
 		return
 	}
-	s.logger.Debug("ossfs 작업 완료", "op", op, "key", key, "duration", dur)
+	s.logger.Debug("ossfs operation completed",
+		String("op", op),
+		String("key", key),
+		Duration("duration", dur),
+	)
 }
 
 // RetryConfig는 지수 백오프 재시도 정책을 정의한다.

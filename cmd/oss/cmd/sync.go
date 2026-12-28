@@ -19,16 +19,16 @@ func newSyncCmd(opts *Options) *cobra.Command {
 	)
 
 	syncCmd := &cobra.Command{
-		Use:   "sync <원본> <대상>",
-		Short: "체크섬/ETag 기반 최소 데이터 이동 디렉터리 동기화",
-		Long:  "로컬 디렉터리와 원격 프리픽스(remote:<prefix> 또는 oss://<prefix>) 간 변경된 파일만 동기화한다.",
+		Use:   "sync <src> <dst>",
+		Short: "Incremental directory sync using checksums and ETags",
+		Long:  "Transfer only changed files between a local directory and remote prefix (remote:<prefix> or oss://<prefix>).",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			srcPrefix, srcRemote := parseRemoteRef(args[0])
 			dstPrefix, dstRemote := parseRemoteRef(args[1])
 
 			if srcRemote == dstRemote {
-				return fmt.Errorf("로컬 디렉터리와 원격 프리픽스(remote:<prefix> 또는 oss://<prefix>) 쌍으로 지정하세요")
+				return fmt.Errorf("sync requires a local directory and remote prefix pair (remote:<prefix> or oss://<prefix>)")
 			}
 
 			strat, err := ossfs.ParseCompareStrategy(strategy)
@@ -36,7 +36,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 				return err
 			}
 
-			store, prof, err := opts.openStore(cmd.Context())
+			store, prof, _, loc, err := opts.openStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -77,24 +77,24 @@ func newSyncCmd(opts *Options) *cobra.Command {
 			}
 
 			out := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(out, "동기화 요약 (전략: %s)\n", strat.Name())
-			_, _ = fmt.Fprintf(out, "  업로드: %d건\n", report.Uploaded)
-			_, _ = fmt.Fprintf(out, "  다운로드: %d건\n", report.Downloaded)
-			_, _ = fmt.Fprintf(out, "  건너뜀: %d건 (절감: %s)\n", report.Skipped, formatBytes(report.BytesSaved))
-			_, _ = fmt.Fprintf(out, "  삭제: %d건\n", report.Deleted)
-			_, _ = fmt.Fprintf(out, "  전송량: %s\n", formatBytes(report.BytesTransferred))
+			_, _ = fmt.Fprintln(out, loc.T("cli.sync.summary_header", map[string]any{"Strategy": strat.Name()}))
+			_, _ = fmt.Fprintln(out, loc.TPlural("cli.sync.uploaded", report.Uploaded, nil))
+			_, _ = fmt.Fprintln(out, loc.TPlural("cli.sync.downloaded", report.Downloaded, nil))
+			_, _ = fmt.Fprintln(out, loc.TPlural("cli.sync.skipped", report.Skipped, map[string]any{"Saved": formatBytes(report.BytesSaved)}))
+			_, _ = fmt.Fprintln(out, loc.TPlural("cli.sync.deleted", report.Deleted, nil))
+			_, _ = fmt.Fprintln(out, loc.T("cli.sync.transferred", map[string]any{"Bytes": formatBytes(report.BytesTransferred)}))
 			if report.Failed > 0 {
-				_, _ = fmt.Fprintf(out, "  실패: %d건\n", report.Failed)
+				_, _ = fmt.Fprintln(out, loc.TPlural("cli.sync.failed", report.Failed, nil))
 			}
 			return err
 		},
 	}
 
-	syncCmd.Flags().BoolVar(&dryRun, "dry-run", false, "실제 변경 없이 동기화 계획만 출력")
-	syncCmd.Flags().BoolVar(&deleteExtra, "delete", false, "소스에 없는 대상 파일/객체 삭제")
-	syncCmd.Flags().BoolVar(&force, "force", false, "비교를 생략하고 모든 파일 강제 전송")
-	syncCmd.Flags().StringVar(&strategy, "strategy", "auto", "비교 전략 (auto, etag, size-mtime)")
-	syncCmd.Flags().IntVar(&concurrency, "concurrency", 0, "병렬 워커 수 (기본: 프로파일 또는 4)")
-	syncCmd.Flags().Int64Var(&partSize, "part-size", 8, "멀티파트 분할 크기 (MiB)")
+	syncCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Plan changes without transferring or deleting")
+	syncCmd.Flags().BoolVar(&deleteExtra, "delete", false, "Delete destination files/objects absent from source")
+	syncCmd.Flags().BoolVar(&force, "force", false, "Skip comparison and force transfer of all files")
+	syncCmd.Flags().StringVar(&strategy, "strategy", "auto", "Comparison strategy (auto, etag, size-mtime)")
+	syncCmd.Flags().IntVar(&concurrency, "concurrency", 0, "Parallel worker count (default: profile or 4)")
+	syncCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")
 	return syncCmd
 }

@@ -35,7 +35,7 @@ type Options struct {
 // isCompat이 true면 경로 스타일 주소 지정과 필수 시 체크섬 계산(501 NotImplemented 방지)을 기본으로 켠다.
 func New(ctx context.Context, cfg ossfs.DriverConfig, isCompat bool) (*Store, error) {
 	if cfg.Bucket == "" {
-		return nil, fmt.Errorf("s3: 버킷 이름이 비어 있습니다")
+		return nil, fmt.Errorf("s3: bucket name is required")
 	}
 
 	region := cfg.Region
@@ -55,7 +55,7 @@ func New(ctx context.Context, cfg ossfs.DriverConfig, isCompat bool) (*Store, er
 
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOpts...)
 	if err != nil {
-		return nil, fmt.Errorf("s3: AWS 설정 로드 실패: %w", err)
+		return nil, fmt.Errorf("s3: failed to load AWS config: %w", err)
 	}
 
 	usePathStyle := cfg.UsePathStyle

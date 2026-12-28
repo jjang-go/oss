@@ -47,7 +47,7 @@ func ParseMultipartETag(etag string) (md5Hex string, partCount int, ok bool) {
 func HexToBase64(hexStr string) (string, error) {
 	raw, err := hex.DecodeString(strings.TrimSpace(hexStr))
 	if err != nil {
-		return "", fmt.Errorf("16진수 해시 디코딩 실패: %w", err)
+		return "", fmt.Errorf("decode hex hash: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(raw), nil
 }
@@ -56,7 +56,7 @@ func HexToBase64(hexStr string) (string, error) {
 func Base64ToHex(b64 string) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
 	if err != nil {
-		return "", fmt.Errorf("Base64 해시 디코딩 실패: %w", err)
+		return "", fmt.Errorf("decode base64 hash: %w", err)
 	}
 	return hex.EncodeToString(raw), nil
 }

@@ -1,16 +1,16 @@
 # 아키텍처
 
-- 마지막 점검: 2026-12-28
+- 마지막 점검: 2026-12-29
 
 ## 조감도
 
-여러 CSP의 Object Storage(AWS S3, S3 호환 스토리지 및 향후 타 CSP)를 단일 공용 Go 패키지(`pkg/ossfs`) 위에 올려 CLI, TUI, 웹, 데스크톱 앱, OS 파일 탐색기 마운트로 관리하는 모노레포다. Phase 1(MVP)에서는 `pkg/ossfs` 코어, `memory`·`s3`/`s3-compat` 드라이버, 체크섬/ETag 기반 최소 데이터 이동 동기화, Viper 설정 로더, Cobra CLI를 제공한다.
+여러 CSP의 Object Storage(AWS S3, S3 호환 스토리지 및 향후 타 CSP)를 단일 공용 Go 패키지(`pkg/ossfs`) 위에 올려 CLI, TUI, 웹, 데스크톱 앱, OS 파일 탐색기 마운트로 관리하는 모노레포다. Phase 1 코어/CLI에 이어 Phase 2에서 영문 오류·로그(`uber-go/zap`), 다국어 기반(`go-i18n/v2`, 기본 `en` + `ko`), 무중계 우선 마이그레이션 엔진(`internal/migrate`), Bubbletea TUI 탐색기(`internal/tui`)를 제공한다.
 
 ## 코드맵
 
 ### `pkg/ossfs`
 
-외부 프로젝트에서도 단독으로 재사용할 수 있는 Object Storage 공용 코어 패키지다. 핵심 이름: `Store`, `ObjectInfo`, `ListOptions`, `ListPage`, `GetOptions`, `PutOptions`, `CleanKey`, `CleanPrefix`, `ServerSideCopier`, `BatchDeleter`, `Presigner`, `AsCapability`, `AsIOFS`, `Register`, `Open`, `WithLogging`, `WithRetry`, `WithProgress`, `ComputeFileDigests`, `ComputeMultipartETag`, `CompareStrategy`, `AutoStrategy`, `ETagStrategy`, `SizeModTimeStrategy`, `Syncer`.
+외부 프로젝트에서도 단독으로 재사용할 수 있는 표준 라이브러리 전용 Object Storage 공용 패키지다. 핵심 이름: `Store`, `Logger`, `Field`, `NopLogger`, `ObjectInfo`, `ListOptions`, `ListPage`, `GetOptions`, `PutOptions`, `CleanKey`, `CleanPrefix`, `ServerSideCopier`, `BatchDeleter`, `Presigner`, `AsCapability`, `AsIOFS`, `Register`, `Open`, `WithLogging`, `WithRetry`, `WithProgress`, `ComputeFileDigests`, `ComputeMultipartETag`, `CompareStrategy`, `AutoStrategy`, `ETagStrategy`, `SizeModTimeStrategy`, `Syncer`, `Reason*`.
 
 ### `pkg/ossfs/driver/memory`
 
@@ -18,15 +18,31 @@
 
 ### `pkg/ossfs/driver/s3`
 
-AWS SDK for Go v2 기반 `s3` 및 `s3-compat` 드라이버다. `s3-compat`은 경로 스타일 주소 지정과 필수 시 체크섬 계산 옵션을 기본으로 켠다. 단일/멀티파트 업로드(`Content-MD5` 및 `oss-sha256` 메타데이터 기록), `ServerSideCopier`, `BatchDeleter`, `Presigner`를 구현한다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
+AWS SDK for Go v2 기반 `s3` 및 `s3-compat` 드라이버다. `s3-compat`은 경로 스타일 주소 지정과 필수 시 체크섬 계산 옵션을 기본으로 켠다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
 
 ### `internal/config`
 
-Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일을 관리한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `Masked`, `ToDriverConfig`, `ResolveProfile`.
+Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일 및 기본 표시 언어(`Language`)를 관리한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `Masked`, `ToDriverConfig`, `ResolveProfile`.
+
+### `internal/logging`
+
+`uber-go/zap` 기반 stderr 영문 구조화 로거와 `pkg/ossfs.Logger` 어댑터를 제공한다. 핵심 이름: `New`, `NewOSSFSAdapter`.
+
+### `internal/i18n`
+
+`go-i18n/v2`와 `//go:embed locales/*.json`으로 기본 영어(`en`), 한국어(`ko`) 및 향후 추가 언어 카탈로그를 로드한다. 핵심 이름: `Localizer`, `New`, `ResolveLanguage`, `SupportedLanguages`, `Reason`.
+
+### `internal/migrate`
+
+로컬 중계를 최소화하는 전략 기반 마이그레이션 엔진이다(`ServerSideCopy` → `ManagedTransfer` → `StreamingWorker`). 핵심 이름: `Engine`, `Endpoint`, `Strategy`, `ManagedTransferProvider`, `RegisterManagedProvider`, `MigrationPlan`, `MigrationReport`.
+
+### `internal/tui`
+
+Bubbletea + Lipgloss 기반 대화형 탐색기다. 런타임 언어 전환(`L` 키)과 안전한 삭제 확인, CJK 전각 문자 폭 정렬을 지원한다. 핵심 이름: `Model`, `ProfileEntry`, `NewModel`.
 
 ### `cmd/oss`
 
-Cobra 기반 CLI 진입점과 서브커맨드(`profile`, `ls`, `stat`, `cp`, `rm`, `sync`)다. 핵심 이름: `NewRootCmd`, `Options`, `StoreOpener`.
+Cobra 기반 CLI 진입점과 서브커맨드(`profile`, `ls`, `stat`, `cp`, `rm`, `sync`, `migrate`, `tui`)다. 핵심 이름: `NewRootCmd`, `Options`, `StoreOpener`.
 
 ### 예약 디렉터리
 
@@ -37,21 +53,22 @@ Cobra 기반 CLI 진입점과 서브커맨드(`profile`, `ls`, `stat`, `cp`, `rm
 
 ## 불변조건
 
-- `pkg/ossfs`는 `cobra`, `viper`, `echo`, `bubbletea`, `wails`에 의존하지 않는다.
+- `pkg/ossfs`는 표준 라이브러리만 사용하며 `cobra`, `viper`, `zap`, `go-i18n`, `echo`, `bubbletea`, `wails`에 의존하지 않는다.
+- 런타임 오류 원문과 구조화 로그는 영어로 통일한다.
+- 도메인(`pkg/ossfs`, `internal/migrate`)은 자연어 문장 대신 영문 코드(`Reason*`)만 반환하고, `--json` 및 API 출력은 로케일과 무관하게 영문 코드를 유지한다.
+- 모든 `internal/i18n/locales/*.json`은 기준 카탈로그 `en.json`과 동일한 키 집합을 유지한다.
 - `SecretKey`, `SessionToken` 원문은 CLI 출력과 로그에 노출하지 않고 `Masked`로 가린다.
-- `DownloadFile`은 동일 디렉터리의 임시 파일에 먼저 내려받아 체크섬을 검증한 뒤에만 원자적으로 교체한다.
-- 멀티파트 업로드 도중 실패나 취소가 발생하면 `AbortMultipartUpload`로 미완료 파트를 정리한다.
-- `WithRetry`는 `ErrNotFound`, `ErrInvalidKey`, `ErrChecksumMismatch`, `ErrNotSupported` 같은 영구 오류를 재시도하지 않는다.
+- `DownloadFile`은 임시 파일 검증 후에만 원자적으로 교체하고, 멀티파트 업로드 실패 시 `AbortMultipartUpload`를 호출한다.
 
 ## 계층과 경계
 
-- 코어 경계: `pkg/ossfs`는 표준 라이브러리만 사용하고, `cmd/oss`와 `internal/config`가 `pkg/ossfs`를 호출한다.
-- 드라이버 등록 경계: 각 드라이버는 `init()`에서 `ossfs.Register`로 등록하고, `cmd/oss/main.go`가 블랭크 임포트로 연결한다.
-- 선택 기능 경계: 미들웨어로 감싼 `Store`에서 고급 기능을 호출할 때는 타입 단언 대신 `AsCapability`(또는 `AsServerSideCopier`, `AsBatchDeleter`, `AsPresigner`)로 `Unwrap` 체인을 탐색한다.
+- 코어 경계: `pkg/ossfs`는 외부 의존성 없이 독립 유지되고, `internal/logging`이 `zap`을 `ossfs.Logger`로 어댑트한다.
+- 다국어 경계: 번역은 프레젠테이션 계층(`cmd/oss`, `internal/tui`, 향후 웹/데스크톱)에서만 수행한다.
+- 마이그레이션 경계: `ServerSideCopyStrategy`는 소스 데이터를 로컬로 내려받지 않고 `ServerSideCopier`만 호출한다.
 
 ## 횡단 관심사
 
-- **오류 처리:** 모든 드라이버 오류는 `ErrNotFound`, `ErrInvalidKey`, `ErrChecksumMismatch`, `ErrNotSupported`, `ErrDriverNotFound` 센티넬 오류로 매핑한다.
-- **로깅:** `WithLogging` 미들웨어가 표준 `log/slog` 디버그 레벨로 작업·키·소요 시간·오류를 기록한다.
-- **체크섬 정규화:** `pkg/ossfs` 내부 해시는 소문자 16진수로 통일하고 S3 헤더 경계에서만 Base64로 변환한다.
-- **테스트 방식:** `memory` 드라이버와 `httptest` S3 스텁 서버, 주입 가능한 `StoreOpener`로 외부 계정 없이 단위·통합 테스트를 수행한다.
+- **로깅:** `internal/logging`의 `zap` 로거가 stderr로 영문 구조화 로그(`--verbose` 시 Debug 레벨)를 기록한다.
+- **국제화(i18n):** `--lang` > `OSS_LANG` > `config.language` > `LC_ALL`/`LANG` > `en` 순으로 언어를 선택한다.
+- **오류 처리:** 모든 드라이버 오류는 영문 센티넬 오류(`ErrNotFound`, `ErrInvalidKey`, `ErrChecksumMismatch`, `ErrNotSupported`, `ErrDriverNotFound`)로 매핑한다.
+- **테스트 방식:** `memory` 드라이버, `httptest` S3 스텁, `zaptest/observer`, `i18n` 키 일치 검사, TUI 모델 상태 전이 테스트로 외부 계정 없이 검증한다.

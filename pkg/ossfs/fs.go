@@ -14,17 +14,17 @@ import (
 // 공통 센티넬 오류 정의다. 각 드라이버는 백엔드 고유 오류를 이 오류들로 감싸서 반환해야 한다.
 var (
 	// ErrNotFound는 요청한 객체 또는 경로가 저장소에 존재하지 않을 때 반환한다.
-	ErrNotFound = errors.New("ossfs: 객체를 찾을 수 없음")
+	ErrNotFound = errors.New("ossfs: object not found")
 	// ErrAlreadyExists는 이미 존재하는 객체를 덮어쓸 수 없는 조건에서 반환한다.
-	ErrAlreadyExists = errors.New("ossfs: 객체가 이미 존재함")
+	ErrAlreadyExists = errors.New("ossfs: object already exists")
 	// ErrInvalidKey는 빈 키, 경로 이탈(..), 허용되지 않는 제어 문자가 포함된 키에 대해 반환한다.
-	ErrInvalidKey = errors.New("ossfs: 유효하지 않은 객체 키")
+	ErrInvalidKey = errors.New("ossfs: invalid object key")
 	// ErrChecksumMismatch는 업로드·다운로드 시 기대한 체크섬과 실제 데이터가 일치하지 않을 때 반환한다.
-	ErrChecksumMismatch = errors.New("ossfs: 체크섬 불일치")
+	ErrChecksumMismatch = errors.New("ossfs: checksum mismatch")
 	// ErrNotSupported는 선택한 드라이버가 해당 기능을 지원하지 않을 때 반환한다.
-	ErrNotSupported = errors.New("ossfs: 지원하지 않는 기능")
+	ErrNotSupported = errors.New("ossfs: operation not supported")
 	// ErrDriverNotFound는 레지스트리에 등록되지 않은 드라이버 이름을 열려 할 때 반환한다.
-	ErrDriverNotFound = errors.New("ossfs: 등록되지 않은 드라이버")
+	ErrDriverNotFound = errors.New("ossfs: driver not registered")
 )
 
 const (
@@ -124,12 +124,12 @@ type Store interface {
 // CleanKey는 객체 키의 앞쪽 슬래시와 중복 구분자를 정리하고 경로 이탈(..)을 차단한다.
 func CleanKey(key string) (string, error) {
 	if strings.ContainsRune(key, '\x00') {
-		return "", fmt.Errorf("%w: 널 문자를 포함할 수 없습니다", ErrInvalidKey)
+		return "", fmt.Errorf("%w: null byte is not allowed", ErrInvalidKey)
 	}
 	normalized := strings.ReplaceAll(key, "\\", "/")
 	trimmed := strings.Trim(normalized, "/")
 	if trimmed == "" {
-		return "", fmt.Errorf("%w: 빈 키는 허용되지 않습니다", ErrInvalidKey)
+		return "", fmt.Errorf("%w: key cannot be empty", ErrInvalidKey)
 	}
 
 	parts := strings.Split(trimmed, "/")
@@ -139,12 +139,12 @@ func CleanKey(key string) (string, error) {
 			continue
 		}
 		if p == ".." {
-			return "", fmt.Errorf("%w: 상위 경로 참조(..)는 허용되지 않습니다", ErrInvalidKey)
+			return "", fmt.Errorf("%w: parent path traversal (..) is not allowed", ErrInvalidKey)
 		}
 		cleanParts = append(cleanParts, p)
 	}
 	if len(cleanParts) == 0 {
-		return "", fmt.Errorf("%w: 유효한 경로 세그먼트가 없습니다", ErrInvalidKey)
+		return "", fmt.Errorf("%w: no valid path segments", ErrInvalidKey)
 	}
 	return strings.Join(cleanParts, "/"), nil
 }

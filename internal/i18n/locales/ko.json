@@ -1,0 +1,88 @@
+{
+  "cli.profile.empty": "등록된 프로파일이 없습니다.",
+  "cli.profile.header.name": "프로파일",
+  "cli.profile.header.driver": "드라이버",
+  "cli.profile.header.bucket": "버킷",
+  "cli.profile.header.region": "리전",
+  "cli.profile.header.endpoint": "엔드포인트",
+  "cli.profile.header.access_key": "액세스키",
+  "cli.profile.header.secret_key": "비밀키",
+  "cli.profile.header.session_token": "세션토큰",
+  "cli.ls.truncated": "(더 많은 항목이 있습니다. --limit 옵션을 조정하세요.)",
+  "cli.stat.key": "키",
+  "cli.stat.size": "크기",
+  "cli.stat.mod_time": "수정시각",
+  "cli.stat.etag": "ETag",
+  "cli.stat.type": "타입",
+  "cli.stat.md5": "MD5",
+  "cli.stat.sha256": "SHA-256",
+  "cli.stat.crc32c": "CRC32C",
+  "cli.stat.parts": "파트수",
+  "cli.cp.dry_run_suffix": " (dry-run)",
+  "cli.rm.empty": "삭제할 객체가 없습니다.",
+  "cli.rm.summary": "삭제 완료: {{.Deleted}}건 (실패: {{.Failed}}건)",
+  "cli.sync.summary_header": "동기화 요약 (전략: {{.Strategy}})",
+  "cli.sync.uploaded": {
+    "one": "  업로드: {{.Count}}건",
+    "other": "  업로드: {{.Count}}건"
+  },
+  "cli.sync.downloaded": {
+    "one": "  다운로드: {{.Count}}건",
+    "other": "  다운로드: {{.Count}}건"
+  },
+  "cli.sync.skipped": {
+    "one": "  건너뜀: {{.Count}}건 (절감: {{.Saved}})",
+    "other": "  건너뜀: {{.Count}}건 (절감: {{.Saved}})"
+  },
+  "cli.sync.deleted": {
+    "one": "  삭제: {{.Count}}건",
+    "other": "  삭제: {{.Count}}건"
+  },
+  "cli.sync.transferred": "  전송량: {{.Bytes}}",
+  "cli.sync.failed": {
+    "one": "  실패: {{.Count}}건",
+    "other": "  실패: {{.Count}}건"
+  },
+  "reason.size_mismatch": "크기 불일치",
+  "reason.sha256_match": "SHA-256 일치",
+  "reason.sha256_mismatch": "SHA-256 불일치",
+  "reason.etag_match": "ETag(MD5) 일치",
+  "reason.etag_mismatch": "ETag(MD5) 불일치",
+  "reason.multipart_etag_match": "멀티파트 ETag 일치",
+  "reason.etag_uncomparable": "ETag 비교 불가",
+  "reason.size_mtime_match": "크기 및 수정 시각 일치",
+  "reason.mtime_mismatch": "수정 시각 불일치",
+  "reason.local_digest_missing": "로컬 해시 없음",
+  "reason.metadata_inconclusive": "메타데이터로 동일 여부 확정 불가",
+  "reason.remote_missing": "원격 객체 없음",
+  "reason.local_missing": "로컬 파일 없음",
+  "reason.force_transfer": "강제 전송",
+  "reason.remote_extra": "로컬에 없는 객체",
+  "reason.local_extra": "원격에 없는 파일",
+  "reason.empty_relative_path": "빈 상대 경로",
+  "cli.migrate.summary_header": "마이그레이션 요약 (전략: {{.Strategy}}, 로컬 중계: {{.Relay}})",
+  "cli.migrate.relay_no": "아니오",
+  "cli.migrate.relay_yes": "예",
+  "cli.migrate.migrated": {
+    "one": "  이전 완료: {{.Count}}건",
+    "other": "  이전 완료: {{.Count}}건"
+  },
+  "cli.migrate.skipped": {
+    "one": "  건너뜀: {{.Count}}건 (절감: {{.Saved}})",
+    "other": "  건너뜀: {{.Count}}건 (절감: {{.Saved}})"
+  },
+  "tui.title": "OSS 탐색기",
+  "tui.header.profile": "프로파일",
+  "tui.header.prefix": "프리픽스",
+  "tui.filter.label": "필터",
+  "tui.loading": "불러오는 중...",
+  "tui.empty": "(비어 있음)",
+  "tui.detail.title": "상세 정보",
+  "tui.activity.title": "활동 기록",
+  "tui.status.loaded": "{{.Count}}개 항목 로드 완료",
+  "tui.status.deleted": "삭제됨: {{.Key}}",
+  "tui.status.cancelled": "취소됨",
+  "tui.status.lang_changed": "언어 전환됨: {{.Lang}}",
+  "tui.confirm_delete": "{{.Key}} 삭제할까요? [y/N]",
+  "tui.help": "j/k 이동  enter 열기  backspace 상위  / 필터  p 프로파일  r 새로고침  d 삭제  L 언어  q 종료"
+}

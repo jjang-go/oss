@@ -226,7 +226,7 @@ func (d *ioFSDir) Stat() (fs.FileInfo, error) {
 }
 
 func (d *ioFSDir) Read(_ []byte) (int, error) {
-	return 0, &fs.PathError{Op: "read", Path: d.name, Err: errors.New("디렉터리는 읽을 수 없습니다")}
+	return 0, &fs.PathError{Op: "read", Path: d.name, Err: errors.New("is a directory")}
 }
 
 func (d *ioFSDir) Close() error { return nil }

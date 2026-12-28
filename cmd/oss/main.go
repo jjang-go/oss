@@ -12,7 +12,7 @@ import (
 func main() {
 	root := cmd.NewRootCmd(nil)
 	if err := root.Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "오류: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 }

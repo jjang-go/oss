@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 
 	"github.com/jjang-go/oss/internal/config"
+	"github.com/jjang-go/oss/internal/i18n"
+	"github.com/jjang-go/oss/internal/logging"
 	"github.com/jjang-go/oss/pkg/ossfs"
 )
 
@@ -23,8 +25,10 @@ type StoreOpener func(ctx context.Context, prof config.ProfileConfig) (ossfs.Sto
 type Options struct {
 	ConfigPath   string
 	ProfileName  string
+	Lang         string
 	Verbose      bool
 	JSONOutput   bool
+	Logger       *zap.Logger
 	ConfigLoader func(path string) (*config.AppConfig, error)
 	StoreOpener  StoreOpener
 }
@@ -43,17 +47,33 @@ func NewRootCmd(opts *Options) *cobra.Command {
 
 	root := &cobra.Command{
 		Use:           "oss",
-		Short:         "통합 Object Storage 관리 CLI",
-		Long:          "AWS S3 및 S3 호환 스토리지를 단일 공용 패키지(pkg/ossfs) 위에서 조회·전송·증분 동기화하는 CLI다.",
+		Short:         "Unified Object Storage management CLI",
+		Long:          "Manage AWS S3 and S3-compatible object storage over the shared pkg/ossfs package.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
+			if opts.Logger == nil {
+				zl, err := logging.New(opts.Verbose)
+				if err != nil {
+					return err
+				}
+				opts.Logger = zl
+			}
+			return nil
+		},
+		PersistentPostRun: func(_ *cobra.Command, _ []string) {
+			if opts.Logger != nil {
+				_ = opts.Logger.Sync()
+			}
+		},
 	}
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&opts.ConfigPath, "config", "", "YAML 설정 파일 경로 (기본: ./oss.yaml 또는 ~/.config/oss/config.yaml)")
-	pf.StringVar(&opts.ProfileName, "profile", "", "사용할 프로파일 이름")
-	pf.BoolVarP(&opts.Verbose, "verbose", "v", false, "디버그 로그 출력")
-	pf.BoolVar(&opts.JSONOutput, "json", false, "결과를 JSON 형식으로 출력")
+	pf.StringVar(&opts.ConfigPath, "config", "", "YAML config file path (default: ./oss.yaml or ~/.config/oss/config.yaml)")
+	pf.StringVar(&opts.ProfileName, "profile", "", "Profile name to use")
+	pf.StringVar(&opts.Lang, "lang", "", "Display language (e.g. en, ko; default: en)")
+	pf.BoolVarP(&opts.Verbose, "verbose", "v", false, "Enable debug logging")
+	pf.BoolVar(&opts.JSONOutput, "json", false, "Output results as JSON")
 
 	root.AddCommand(
 		newProfileCmd(opts),
@@ -62,8 +82,23 @@ func NewRootCmd(opts *Options) *cobra.Command {
 		newCpCmd(opts),
 		newRmCmd(opts),
 		newSyncCmd(opts),
+		newMigrateCmd(opts),
+		newTUICmd(opts),
 	)
 	return root
+}
+
+func (o *Options) localizer(cfg *config.AppConfig) *i18n.Localizer {
+	cfgLang := ""
+	if cfg != nil {
+		cfgLang = cfg.Language
+	}
+	lang := i18n.ResolveLanguage(o.Lang, os.Getenv("OSS_LANG"), cfgLang)
+	// 명시 플래그/환경변수/설정과 OS 로케일이 모두 비어 있으면 영어를 기본값으로 사용한다.
+	if o.Lang == "" && os.Getenv("OSS_LANG") == "" && cfgLang == "" {
+		return i18n.New("en")
+	}
+	return i18n.New(lang)
 }
 
 func defaultStoreOpener(opts *Options) StoreOpener {
@@ -75,28 +110,35 @@ func defaultStoreOpener(opts *Options) StoreOpener {
 		mws := []ossfs.Middleware{
 			ossfs.WithRetry(ossfs.RetryConfig{}),
 		}
-		if opts.Verbose {
-			logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			mws = append([]ossfs.Middleware{ossfs.WithLogging(logger)}, mws...)
+		if opts.Verbose && opts.Logger != nil {
+			mws = append([]ossfs.Middleware{ossfs.WithLogging(logging.NewOSSFSAdapter(opts.Logger))}, mws...)
 		}
 		return ossfs.Chain(base, mws...), nil
 	}
 }
 
-func (o *Options) openStore(ctx context.Context) (ossfs.Store, config.ProfileConfig, error) {
+func (o *Options) loadConfigAndLocalizer() (*config.AppConfig, *i18n.Localizer, error) {
 	cfg, err := o.ConfigLoader(o.ConfigPath)
 	if err != nil {
-		return nil, config.ProfileConfig{}, err
+		return nil, i18n.New("en"), err
+	}
+	return cfg, o.localizer(cfg), nil
+}
+
+func (o *Options) openStore(ctx context.Context) (ossfs.Store, config.ProfileConfig, *config.AppConfig, *i18n.Localizer, error) {
+	cfg, loc, err := o.loadConfigAndLocalizer()
+	if err != nil {
+		return nil, config.ProfileConfig{}, nil, loc, err
 	}
 	_, prof, err := cfg.ResolveProfile(o.ProfileName)
 	if err != nil {
-		return nil, config.ProfileConfig{}, err
+		return nil, config.ProfileConfig{}, cfg, loc, err
 	}
 	store, err := o.StoreOpener(ctx, prof)
 	if err != nil {
-		return nil, config.ProfileConfig{}, err
+		return nil, config.ProfileConfig{}, cfg, loc, err
 	}
-	return store, prof, nil
+	return store, prof, cfg, loc, nil
 }
 
 func writeJSON(w io.Writer, v any) error {
