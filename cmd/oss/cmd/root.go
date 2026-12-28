@@ -82,6 +82,8 @@ func NewRootCmd(opts *Options) *cobra.Command {
 		newCpCmd(opts),
 		newRmCmd(opts),
 		newSyncCmd(opts),
+		newMigrateCmd(opts),
+		newTUICmd(opts),
 	)
 	return root
 }

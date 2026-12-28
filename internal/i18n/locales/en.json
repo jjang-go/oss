@@ -59,5 +59,30 @@
   "reason.force_transfer": "forced transfer",
   "reason.remote_extra": "extra remote object",
   "reason.local_extra": "extra local file",
-  "reason.empty_relative_path": "empty relative path"
+  "reason.empty_relative_path": "empty relative path",
+  "cli.migrate.summary_header": "Migration Summary (strategy: {{.Strategy}}, local relay: {{.Relay}})",
+  "cli.migrate.relay_no": "no",
+  "cli.migrate.relay_yes": "yes",
+  "cli.migrate.migrated": {
+    "one": "  Migrated: {{.Count}} object",
+    "other": "  Migrated: {{.Count}} objects"
+  },
+  "cli.migrate.skipped": {
+    "one": "  Skipped: {{.Count}} object (saved: {{.Saved}})",
+    "other": "  Skipped: {{.Count}} objects (saved: {{.Saved}})"
+  },
+  "tui.title": "OSS Explorer",
+  "tui.header.profile": "profile",
+  "tui.header.prefix": "prefix",
+  "tui.filter.label": "filter",
+  "tui.loading": "Loading...",
+  "tui.empty": "(empty)",
+  "tui.detail.title": "Details",
+  "tui.activity.title": "Activity",
+  "tui.status.loaded": "Loaded {{.Count}} item(s)",
+  "tui.status.deleted": "Deleted {{.Key}}",
+  "tui.status.cancelled": "Cancelled",
+  "tui.status.lang_changed": "Language switched to {{.Lang}}",
+  "tui.confirm_delete": "Delete {{.Key}}? [y/N]",
+  "tui.help": "j/k move  enter open  backspace up  / filter  p profile  r refresh  d delete  L lang  q quit"
 }

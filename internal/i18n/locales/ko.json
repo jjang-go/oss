@@ -59,5 +59,30 @@
   "reason.force_transfer": "강제 전송",
   "reason.remote_extra": "로컬에 없는 객체",
   "reason.local_extra": "원격에 없는 파일",
-  "reason.empty_relative_path": "빈 상대 경로"
+  "reason.empty_relative_path": "빈 상대 경로",
+  "cli.migrate.summary_header": "마이그레이션 요약 (전략: {{.Strategy}}, 로컬 중계: {{.Relay}})",
+  "cli.migrate.relay_no": "아니오",
+  "cli.migrate.relay_yes": "예",
+  "cli.migrate.migrated": {
+    "one": "  이전 완료: {{.Count}}건",
+    "other": "  이전 완료: {{.Count}}건"
+  },
+  "cli.migrate.skipped": {
+    "one": "  건너뜀: {{.Count}}건 (절감: {{.Saved}})",
+    "other": "  건너뜀: {{.Count}}건 (절감: {{.Saved}})"
+  },
+  "tui.title": "OSS 탐색기",
+  "tui.header.profile": "프로파일",
+  "tui.header.prefix": "프리픽스",
+  "tui.filter.label": "필터",
+  "tui.loading": "불러오는 중...",
+  "tui.empty": "(비어 있음)",
+  "tui.detail.title": "상세 정보",
+  "tui.activity.title": "활동 기록",
+  "tui.status.loaded": "{{.Count}}개 항목 로드 완료",
+  "tui.status.deleted": "삭제됨: {{.Key}}",
+  "tui.status.cancelled": "취소됨",
+  "tui.status.lang_changed": "언어 전환됨: {{.Lang}}",
+  "tui.confirm_delete": "{{.Key}} 삭제할까요? [y/N]",
+  "tui.help": "j/k 이동  enter 열기  backspace 상위  / 필터  p 프로파일  r 새로고침  d 삭제  L 언어  q 종료"
 }

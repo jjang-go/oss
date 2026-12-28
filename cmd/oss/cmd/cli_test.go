@@ -114,3 +114,50 @@ func TestCLIProfileLsStatCpSyncRmAndI18n(t *testing.T) {
 		t.Fatalf("rm --prefix failed: out=%q err=%v", out, err)
 	}
 }
+
+func TestCLIMigrateBetweenProfiles(t *testing.T) {
+	srcMem := memory.New(0)
+	dstMem := memory.New(0)
+	_, _ = srcMem.Put(context.Background(), "src/file.txt", bytes.NewReader([]byte("migrate me")), ossfs.PutOptions{})
+
+	appCfg := &config.AppConfig{
+		DefaultProfile: "src",
+		Profiles: map[string]config.ProfileConfig{
+			"src": {Driver: "s3", Bucket: "b-src", Endpoint: "http://src"},
+			"dst": {Driver: "s3-compat", Bucket: "b-dst", Endpoint: "http://dst"},
+		},
+	}
+
+	run := func(args ...string) (string, error) {
+		var buf bytes.Buffer
+		root := cmd.NewRootCmd(&cmd.Options{
+			ConfigLoader: func(_ string) (*config.AppConfig, error) { return appCfg, nil },
+			StoreOpener: func(_ context.Context, prof config.ProfileConfig) (ossfs.Store, error) {
+				if prof.Bucket == "b-src" {
+					return srcMem, nil
+				}
+				return dstMem, nil
+			},
+		})
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		err := root.Execute()
+		return buf.String(), err
+	}
+
+	// Dry-run
+	out, err := run("migrate", "src:src/", "dst:dst/", "--dry-run")
+	if err != nil || !strings.Contains(out, "strategy: stream") || !strings.Contains(out, "local relay: yes") {
+		t.Fatalf("migrate dry-run failed: out=%q err=%v", out, err)
+	}
+	// 실제 마이그레이션 (1차 전송, 2차 스킵)
+	out, err = run("migrate", "src:src/", "dst:dst/")
+	if err != nil || !strings.Contains(out, "Migrated: 1 object") {
+		t.Fatalf("migrate 1st failed: out=%q err=%v", out, err)
+	}
+	out, err = run("--lang", "ko", "migrate", "src:src/", "dst:dst/")
+	if err != nil || !strings.Contains(out, "건너뜀: 1건") {
+		t.Fatalf("migrate 2nd ko skip failed: out=%q err=%v", out, err)
+	}
+}

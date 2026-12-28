@@ -1,7 +1,7 @@
 # OSS 프로젝트 로드맵
 
 - 작성일: 2026-12-28
-- 마지막 점검: 2026-12-28
+- 마지막 점검: 2026-12-29
 
 ## 비전
 
@@ -20,7 +20,7 @@
 | 단계 | 상태 | 목표 | 핵심 산출물 | 명세 |
 | --- | --- | --- | --- | --- |
 | **Phase 1 (MVP)** | 완료 | 공용 `pkg/ossfs` 코어 + AWS S3 / S3 호환 드라이버 + 증분 동기화 + CLI | `pkg/ossfs`, `driver/memory`, `driver/s3`, `internal/config`, `cmd/oss` | [phase1-core-cli.md](./specs/phase1-core-cli.md) |
-| **Phase 2** | 초안 | Bubbletea TUI 및 무중계 우선 마이그레이션 엔진 | TUI 탐색기·전송 뷰어, 마이그레이션 전략 엔진, `oss worker` | [phase2-tui-migration.md](./specs/phase2-tui-migration.md) |
+| **Phase 2** | 완료 | Bubbletea TUI 및 무중계 우선 마이그레이션 엔진 + 영문 오류·zap·i18n 기반 | `internal/logging`, `internal/i18n`, `internal/migrate`, `internal/tui`, `oss migrate`, `oss tui` | [phase2-tui-migration.md](./specs/phase2-tui-migration.md) |
 | **Phase 3** | 초안 | 웹 UI 및 Wails 데스크톱 앱 | `cmd/oss-server`(Echo v5), `web/`(React+Tailwind+shadcn/ui), `desktop/`(Wails) | [phase3-web-desktop.md](./specs/phase3-web-desktop.md) |
 | **Phase 4** | 초안 | OS 파일 탐색기 마운트 | `cmd/oss-mount`(Linux FUSE, macOS NFS/WebDAV 브리지 또는 FUSE-T, Windows WinFsp) | [phase4-mount.md](./specs/phase4-mount.md) |
 
