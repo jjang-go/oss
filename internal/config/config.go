@@ -30,8 +30,9 @@ type ProfileConfig struct {
 	Concurrency            int    `mapstructure:"concurrency" json:"concurrency,omitempty"`
 }
 
-// AppConfig는 전체 프로파일 목록과 기본 프로파일 이름을 담는다.
+// AppConfig는 전체 프로파일 목록, 기본 프로파일 이름, 기본 표시 언어를 담는다.
 type AppConfig struct {
+	Language       string                   `mapstructure:"language" json:"language,omitempty"`
 	DefaultProfile string                   `mapstructure:"default_profile" json:"defaultProfile"`
 	Profiles       map[string]ProfileConfig `mapstructure:"profiles" json:"profiles"`
 }
@@ -78,18 +79,18 @@ func (p ProfileConfig) ToDriverConfig() ossfs.DriverConfig {
 // ResolveProfile은 이름으로 프로파일을 찾는다. 이름이 비어 있으면 DefaultProfile을 사용한다.
 func (c *AppConfig) ResolveProfile(name string) (string, ProfileConfig, error) {
 	if c == nil || len(c.Profiles) == 0 {
-		return "", ProfileConfig{}, errors.New("설정된 프로파일이 없습니다")
+		return "", ProfileConfig{}, errors.New("config: no profiles configured")
 	}
 	target := strings.TrimSpace(name)
 	if target == "" {
 		target = strings.TrimSpace(c.DefaultProfile)
 	}
 	if target == "" {
-		return "", ProfileConfig{}, errors.New("기본 프로파일이 지정되지 않았습니다 (--profile 플래그를 사용하세요)")
+		return "", ProfileConfig{}, errors.New("config: default profile is not set (use --profile)")
 	}
 	prof, ok := c.Profiles[target]
 	if !ok {
-		return "", ProfileConfig{}, fmt.Errorf("프로파일을 찾을 수 없습니다: %q", target)
+		return "", ProfileConfig{}, fmt.Errorf("config: profile not found: %q", target)
 	}
 	return target, prof, nil
 }
@@ -131,13 +132,13 @@ func Load(configPath string) (*AppConfig, error) {
 		var notFound viper.ConfigFileNotFoundError
 		// 명시 경로가 아닌 경우 설정 파일이 없어도 환경 변수만으로 동작할 수 있게 허용한다.
 		if resolvedPath != "" || !errors.As(err, &notFound) {
-			return nil, fmt.Errorf("설정 파일 읽기 실패: %w", err)
+			return nil, fmt.Errorf("config: failed to read config file: %w", err)
 		}
 	}
 
 	var cfg AppConfig
 	if err := v.Unmarshal(&cfg); err != nil {
-		return nil, fmt.Errorf("설정 파싱 실패: %w", err)
+		return nil, fmt.Errorf("config: failed to parse config: %w", err)
 	}
 	if cfg.Profiles == nil {
 		cfg.Profiles = make(map[string]ProfileConfig)

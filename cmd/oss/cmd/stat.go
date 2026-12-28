@@ -9,8 +9,8 @@ import (
 
 func newStatCmd(opts *Options) *cobra.Command {
 	return &cobra.Command{
-		Use:   "stat <객체키>",
-		Short: "단일 객체 메타데이터 및 체크섬 조회",
+		Use:   "stat <key>",
+		Short: "Inspect object metadata and checksums",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
@@ -18,7 +18,7 @@ func newStatCmd(opts *Options) *cobra.Command {
 				key = rKey
 			}
 
-			store, _, err := opts.openStore(cmd.Context())
+			store, _, _, loc, err := opts.openStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -34,28 +34,28 @@ func newStatCmd(opts *Options) *cobra.Command {
 			}
 
 			out := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(out, "키:       %s\n", info.Key)
-			_, _ = fmt.Fprintf(out, "크기:     %s (%d bytes)\n", formatBytes(info.Size), info.Size)
+			_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.key"), info.Key)
+			_, _ = fmt.Fprintf(out, "%s: %s (%d bytes)\n", loc.T("cli.stat.size"), formatBytes(info.Size), info.Size)
 			if !info.ModTime.IsZero() {
-				_, _ = fmt.Fprintf(out, "수정시각: %s\n", info.ModTime.Local().Format(time.RFC3339))
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.mod_time"), info.ModTime.Local().Format(time.RFC3339))
 			}
 			if info.ETag != "" {
-				_, _ = fmt.Fprintf(out, "ETag:     %s\n", info.ETag)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.etag"), info.ETag)
 			}
 			if info.ContentType != "" {
-				_, _ = fmt.Fprintf(out, "타입:     %s\n", info.ContentType)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.type"), info.ContentType)
 			}
 			if info.Checksums.MD5 != "" {
-				_, _ = fmt.Fprintf(out, "MD5:      %s\n", info.Checksums.MD5)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.md5"), info.Checksums.MD5)
 			}
 			if info.Checksums.SHA256 != "" {
-				_, _ = fmt.Fprintf(out, "SHA-256:  %s\n", info.Checksums.SHA256)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.sha256"), info.Checksums.SHA256)
 			}
 			if info.Checksums.CRC32C != "" {
-				_, _ = fmt.Fprintf(out, "CRC32C:   %s\n", info.Checksums.CRC32C)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.crc32c"), info.Checksums.CRC32C)
 			}
 			if info.MultipartPartCount > 1 {
-				_, _ = fmt.Fprintf(out, "파트수:   %d\n", info.MultipartPartCount)
+				_, _ = fmt.Fprintf(out, "%s: %d\n", loc.T("cli.stat.parts"), info.MultipartPartCount)
 			}
 			return nil
 		},

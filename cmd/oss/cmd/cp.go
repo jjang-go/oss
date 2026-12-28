@@ -17,8 +17,8 @@ func newCpCmd(opts *Options) *cobra.Command {
 	)
 
 	cpCmd := &cobra.Command{
-		Use:   "cp <원본> <대상>",
-		Short: "로컬과 원격(remote:<key> 또는 oss://<key>) 간 단일 파일 복사",
+		Use:   "cp <src> <dst>",
+		Short: "Copy a file between local and remote (remote:<key> or oss://<key>)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			srcKey, srcRemote := parseRemoteRef(args[0])
@@ -28,7 +28,7 @@ func newCpCmd(opts *Options) *cobra.Command {
 				if srcRemote {
 					return copyServerSide(cmd, opts, srcKey, dstKey, dryRun)
 				}
-				return fmt.Errorf("로컬과 원격 간 복사를 지원합니다. 원격 경로는 remote:<키> 또는 oss://<키>로 지정하세요")
+				return fmt.Errorf("cp requires a local/remote pair (use remote:<key> or oss://<key>)")
 			}
 
 			strat, err := ossfs.ParseCompareStrategy(strategy)
@@ -36,7 +36,7 @@ func newCpCmd(opts *Options) *cobra.Command {
 				return err
 			}
 
-			store, prof, err := opts.openStore(cmd.Context())
+			store, prof, _, loc, err := opts.openStore(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -66,20 +66,24 @@ func newCpCmd(opts *Options) *cobra.Command {
 			if opts.JSONOutput {
 				return writeJSON(cmd.OutOrStdout(), ev)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s (%s) - %s\n", ev.Action, ev.Key, formatBytes(ev.Size), ev.Reason)
+			reason := loc.Reason(ev.Reason)
+			if ev.DryRun {
+				reason += loc.T("cli.cp.dry_run_suffix")
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s (%s) - %s\n", ev.Action, ev.Key, formatBytes(ev.Size), reason)
 			return err
 		},
 	}
 
-	cpCmd.Flags().BoolVar(&force, "force", false, "체크섬 비교를 건너뛰고 강제로 전송")
-	cpCmd.Flags().BoolVar(&dryRun, "dry-run", false, "실제 전송 없이 예정된 작업만 표시")
-	cpCmd.Flags().StringVar(&strategy, "strategy", "auto", "비교 전략 (auto, etag, size-mtime)")
-	cpCmd.Flags().Int64Var(&partSize, "part-size", 8, "멀티파트 분할 크기 (MiB)")
+	cpCmd.Flags().BoolVar(&force, "force", false, "Skip checksum comparison and force transfer")
+	cpCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show planned operation without modifying data")
+	cpCmd.Flags().StringVar(&strategy, "strategy", "auto", "Comparison strategy (auto, etag, size-mtime)")
+	cpCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")
 	return cpCmd
 }
 
 func copyServerSide(cmd *cobra.Command, opts *Options, srcKey, dstKey string, dryRun bool) error {
-	store, _, err := opts.openStore(cmd.Context())
+	store, _, _, loc, err := opts.openStore(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -87,10 +91,10 @@ func copyServerSide(cmd *cobra.Command, opts *Options, srcKey, dstKey string, dr
 
 	copier, ok := ossfs.AsServerSideCopier(store)
 	if !ok {
-		return fmt.Errorf("%w: 서버사이드 복사(ServerSideCopier)", ossfs.ErrNotSupported)
+		return fmt.Errorf("%w: ServerSideCopier", ossfs.ErrNotSupported)
 	}
 	if dryRun {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "[copy] %s -> %s (dry-run)\n", srcKey, dstKey)
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "[copy] %s -> %s%s\n", srcKey, dstKey, loc.T("cli.cp.dry_run_suffix"))
 		return err
 	}
 	info, err := copier.Copy(cmd.Context(), srcKey, dstKey, ossfs.CopyOptions{})

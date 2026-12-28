@@ -35,10 +35,10 @@ var (
 // 일반적으로 각 드라이버 패키지의 init() 함수에서 호출한다.
 func Register(name string, factory DriverFactory) {
 	if name == "" {
-		panic("ossfs: 드라이버 이름은 비어 있을 수 없습니다")
+		panic("ossfs: driver name cannot be empty")
 	}
 	if factory == nil {
-		panic("ossfs: 드라이버 팩토리는 nil일 수 없습니다")
+		panic("ossfs: driver factory cannot be nil")
 	}
 	registryMu.Lock()
 	defer registryMu.Unlock()

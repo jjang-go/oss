@@ -12,7 +12,7 @@ import (
 func newProfileCmd(opts *Options) *cobra.Command {
 	profileCmd := &cobra.Command{
 		Use:   "profile",
-		Short: "설정된 스토리지 프로파일 조회",
+		Short: "Inspect configured storage profiles",
 	}
 
 	profileCmd.AddCommand(
@@ -25,9 +25,9 @@ func newProfileCmd(opts *Options) *cobra.Command {
 func newProfileListCmd(opts *Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "등록된 프로파일 목록 표시",
+		Short: "List registered profiles",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := opts.ConfigLoader(opts.ConfigPath)
+			cfg, loc, err := opts.loadConfigAndLocalizer()
 			if err != nil {
 				return err
 			}
@@ -59,7 +59,7 @@ func newProfileListCmd(opts *Options) *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			if len(names) == 0 {
-				_, err := fmt.Fprintln(out, "등록된 프로파일이 없습니다.")
+				_, err := fmt.Fprintln(out, loc.T("cli.profile.empty"))
 				return err
 			}
 			for _, n := range names {
@@ -77,11 +77,11 @@ func newProfileListCmd(opts *Options) *cobra.Command {
 
 func newProfileShowCmd(opts *Options) *cobra.Command {
 	return &cobra.Command{
-		Use:   "show [프로파일명]",
-		Short: "프로파일 상세 정보 표시 (비밀키 마스킹)",
+		Use:   "show [profile]",
+		Short: "Show profile details with secrets masked",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := opts.ConfigLoader(opts.ConfigPath)
+			cfg, loc, err := opts.loadConfigAndLocalizer()
 			if err != nil {
 				return err
 			}
@@ -107,23 +107,23 @@ func newProfileShowCmd(opts *Options) *cobra.Command {
 			}
 
 			out := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(out, "프로파일: %s\n", name)
-			_, _ = fmt.Fprintf(out, "드라이버: %s\n", masked.Driver)
-			_, _ = fmt.Fprintf(out, "버킷:     %s\n", masked.Bucket)
+			_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.name"), name)
+			_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.driver"), masked.Driver)
+			_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.bucket"), masked.Bucket)
 			if masked.Region != "" {
-				_, _ = fmt.Fprintf(out, "리전:     %s\n", masked.Region)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.region"), masked.Region)
 			}
 			if masked.Endpoint != "" {
-				_, _ = fmt.Fprintf(out, "엔드포인트: %s\n", masked.Endpoint)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.endpoint"), masked.Endpoint)
 			}
 			if masked.AccessKey != "" {
-				_, _ = fmt.Fprintf(out, "액세스키: %s\n", masked.AccessKey)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.access_key"), masked.AccessKey)
 			}
 			if masked.SecretKey != "" {
-				_, _ = fmt.Fprintf(out, "비밀키:   %s\n", masked.SecretKey)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.secret_key"), masked.SecretKey)
 			}
 			if masked.SessionToken != "" {
-				_, _ = fmt.Fprintf(out, "세션토큰: %s\n", masked.SessionToken)
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.session_token"), masked.SessionToken)
 			}
 			return nil
 		},

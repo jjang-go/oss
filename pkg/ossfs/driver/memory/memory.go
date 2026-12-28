@@ -271,10 +271,10 @@ func (s *Store) Put(_ context.Context, key string, r io.Reader, opts ossfs.PutOp
 	shaHex := hex.EncodeToString(shaSum[:])
 
 	if opts.ContentMD5 != "" && !strings.EqualFold(strings.TrimSpace(opts.ContentMD5), md5Hex) {
-		return ossfs.ObjectInfo{}, fmt.Errorf("%w: MD5 기대=%s 실제=%s", ossfs.ErrChecksumMismatch, opts.ContentMD5, md5Hex)
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: md5 expected=%s actual=%s", ossfs.ErrChecksumMismatch, opts.ContentMD5, md5Hex)
 	}
 	if opts.ChecksumSHA256 != "" && !strings.EqualFold(strings.TrimSpace(opts.ChecksumSHA256), shaHex) {
-		return ossfs.ObjectInfo{}, fmt.Errorf("%w: SHA256 기대=%s 실제=%s", ossfs.ErrChecksumMismatch, opts.ChecksumSHA256, shaHex)
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: sha256 expected=%s actual=%s", ossfs.ErrChecksumMismatch, opts.ChecksumSHA256, shaHex)
 	}
 
 	partSize := opts.PartSize

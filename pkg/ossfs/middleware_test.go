@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +24,22 @@ type flakyStore struct {
 
 func (f *flakyStore) Unwrap() ossfs.Store { return f.Store }
 
+type testLogger struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (l *testLogger) record(msg string) {
+	l.mu.Lock()
+	l.msgs = append(l.msgs, msg)
+	l.mu.Unlock()
+}
+
+func (l *testLogger) Debug(msg string, _ ...ossfs.Field) { l.record(msg) }
+func (l *testLogger) Info(msg string, _ ...ossfs.Field)  { l.record(msg) }
+func (l *testLogger) Warn(msg string, _ ...ossfs.Field)  { l.record(msg) }
+func (l *testLogger) Error(msg string, _ ...ossfs.Field) { l.record(msg) }
+
 func (f *flakyStore) Put(ctx context.Context, key string, r io.Reader, opts ossfs.PutOptions) (ossfs.ObjectInfo, error) {
 	f.attempts.Add(1)
 	body, err := io.ReadAll(r)
@@ -35,7 +51,7 @@ func (f *flakyStore) Put(ctx context.Context, key string, r io.Reader, opts ossf
 		if f.errToReturn != nil {
 			return ossfs.ObjectInfo{}, f.errToReturn
 		}
-		return ossfs.ObjectInfo{}, errors.New("임시 네트워크 오류")
+		return ossfs.ObjectInfo{}, errors.New("temporary network error")
 	}
 	return f.Store.Put(ctx, key, bytes.NewReader(body), opts)
 }
@@ -43,8 +59,7 @@ func (f *flakyStore) Put(ctx context.Context, key string, r io.Reader, opts ossf
 func TestMiddlewareChainAndCapabilityUnwrap(t *testing.T) {
 	ctx := context.Background()
 	base := memory.New(0)
-	var logBuf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logger := &testLogger{}
 
 	var putTransferred int64
 	var getTransferred int64
@@ -92,8 +107,15 @@ func TestMiddlewareChainAndCapabilityUnwrap(t *testing.T) {
 	if string(got) != string(payload) || getTransferred != int64(len(payload)) {
 		t.Fatalf("Get 결과 또는 진행률 불일치: got=%q transferred=%d", got, getTransferred)
 	}
-	if logBuf.Len() == 0 {
-		t.Fatalf("디버그 로그가 기록되지 않음")
+	logger.mu.Lock()
+	count := len(logger.msgs)
+	first := ""
+	if count > 0 {
+		first = logger.msgs[0]
+	}
+	logger.mu.Unlock()
+	if count == 0 || first != "ossfs operation completed" {
+		t.Fatalf("영문 디버그 로그가 기대대로 기록되지 않음: count=%d first=%q", count, first)
 	}
 }
 

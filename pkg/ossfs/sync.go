@@ -28,6 +28,28 @@ const (
 	DecisionSkip CompareDecision = "skip"
 )
 
+// 동기화 판정 및 이벤트 사유 코드다.
+// 프레젠테이션 계층(CLI/TUI/Web)은 이 코드를 사용자 언어로 번역해 표시하며, --json 및 API 출력은 이 코드를 그대로 사용한다.
+const (
+	ReasonSizeMismatch         = "size_mismatch"
+	ReasonSHA256Match          = "sha256_match"
+	ReasonSHA256Mismatch       = "sha256_mismatch"
+	ReasonETagMatch            = "etag_match"
+	ReasonETagMismatch         = "etag_mismatch"
+	ReasonMultipartETagMatch   = "multipart_etag_match"
+	ReasonETagUncomparable     = "etag_uncomparable"
+	ReasonSizeModTimeMatch     = "size_mtime_match"
+	ReasonModTimeMismatch      = "mtime_mismatch"
+	ReasonLocalDigestMissing   = "local_digest_missing"
+	ReasonMetadataInconclusive = "metadata_inconclusive"
+	ReasonRemoteMissing        = "remote_missing"
+	ReasonLocalMissing         = "local_missing"
+	ReasonForceTransfer        = "force_transfer"
+	ReasonRemoteExtra          = "remote_extra"
+	ReasonLocalExtra           = "local_extra"
+	ReasonEmptyRelativePath    = "empty_relative_path"
+)
+
 // CompareResult는 비교 전략의 판정 결과와 이유 문자열을 담는다.
 type CompareResult struct {
 	Decision CompareDecision
@@ -63,36 +85,36 @@ func (AutoStrategy) NeedsLocalDigest() bool { return true }
 
 func (AutoStrategy) ShouldTransfer(local LocalFileMeta, remote ObjectInfo) CompareResult {
 	if local.Size != remote.Size {
-		return CompareResult{Decision: DecisionTransfer, Reason: "크기 불일치"}
+		return CompareResult{Decision: DecisionTransfer, Reason: ReasonSizeMismatch}
 	}
 
 	if local.HasDigests {
 		remoteSHA := remoteSHA256(remote)
 		if remoteSHA != "" {
 			if strings.EqualFold(remoteSHA, local.Digests.SHA256) {
-				return CompareResult{Decision: DecisionSkip, Reason: "SHA-256 일치"}
+				return CompareResult{Decision: DecisionSkip, Reason: ReasonSHA256Match}
 			}
-			return CompareResult{Decision: DecisionTransfer, Reason: "SHA-256 불일치"}
+			return CompareResult{Decision: DecisionTransfer, Reason: ReasonSHA256Mismatch}
 		}
 
 		etag := CleanETag(remote.ETag)
 		if IsSinglePartMD5ETag(etag) {
 			if etag == local.Digests.MD5 {
-				return CompareResult{Decision: DecisionSkip, Reason: "ETag(MD5) 일치"}
+				return CompareResult{Decision: DecisionSkip, Reason: ReasonETagMatch}
 			}
-			return CompareResult{Decision: DecisionTransfer, Reason: "ETag(MD5) 불일치"}
+			return CompareResult{Decision: DecisionTransfer, Reason: ReasonETagMismatch}
 		}
 
 		if local.Digests.MultipartETag != "" && etag == local.Digests.MultipartETag {
-			return CompareResult{Decision: DecisionSkip, Reason: "멀티파트 ETag 일치"}
+			return CompareResult{Decision: DecisionSkip, Reason: ReasonMultipartETagMatch}
 		}
 	}
 
 	// SSE-KMS 또는 파트 크기가 다른 멀티파트 객체는 크기와 수정 시각(1초 허용 오차)으로 폴백한다.
 	if !local.ModTime.IsZero() && !remote.ModTime.IsZero() && timeDiff(local.ModTime, remote.ModTime) <= time.Second {
-		return CompareResult{Decision: DecisionSkip, Reason: "크기 및 수정 시각 일치"}
+		return CompareResult{Decision: DecisionSkip, Reason: ReasonSizeModTimeMatch}
 	}
-	return CompareResult{Decision: DecisionTransfer, Reason: "메타데이터로 동일 여부 확정 불가"}
+	return CompareResult{Decision: DecisionTransfer, Reason: ReasonMetadataInconclusive}
 }
 
 // ETagStrategy는 단일 파트 MD5 및 멀티파트 ETag만 엄격하게 비교하는 전략이다.
@@ -103,23 +125,23 @@ func (ETagStrategy) NeedsLocalDigest() bool { return true }
 
 func (ETagStrategy) ShouldTransfer(local LocalFileMeta, remote ObjectInfo) CompareResult {
 	if local.Size != remote.Size {
-		return CompareResult{Decision: DecisionTransfer, Reason: "크기 불일치"}
+		return CompareResult{Decision: DecisionTransfer, Reason: ReasonSizeMismatch}
 	}
 	if !local.HasDigests {
-		return CompareResult{Decision: DecisionTransfer, Reason: "로컬 해시 없음"}
+		return CompareResult{Decision: DecisionTransfer, Reason: ReasonLocalDigestMissing}
 	}
 
 	etag := CleanETag(remote.ETag)
 	if IsSinglePartMD5ETag(etag) {
 		if etag == local.Digests.MD5 {
-			return CompareResult{Decision: DecisionSkip, Reason: "ETag(MD5) 일치"}
+			return CompareResult{Decision: DecisionSkip, Reason: ReasonETagMatch}
 		}
-		return CompareResult{Decision: DecisionTransfer, Reason: "ETag(MD5) 불일치"}
+		return CompareResult{Decision: DecisionTransfer, Reason: ReasonETagMismatch}
 	}
 	if local.Digests.MultipartETag != "" && etag == local.Digests.MultipartETag {
-		return CompareResult{Decision: DecisionSkip, Reason: "멀티파트 ETag 일치"}
+		return CompareResult{Decision: DecisionSkip, Reason: ReasonMultipartETagMatch}
 	}
-	return CompareResult{Decision: DecisionTransfer, Reason: "ETag 비교 불가 또는 불일치"}
+	return CompareResult{Decision: DecisionTransfer, Reason: ReasonETagUncomparable}
 }
 
 // SizeModTimeStrategy는 로컬 해시를 계산하지 않고 크기와 수정 시각만으로 빠르게 비교하는 전략이다.
@@ -130,12 +152,12 @@ func (SizeModTimeStrategy) NeedsLocalDigest() bool { return false }
 
 func (SizeModTimeStrategy) ShouldTransfer(local LocalFileMeta, remote ObjectInfo) CompareResult {
 	if local.Size != remote.Size {
-		return CompareResult{Decision: DecisionTransfer, Reason: "크기 불일치"}
+		return CompareResult{Decision: DecisionTransfer, Reason: ReasonSizeMismatch}
 	}
 	if !local.ModTime.IsZero() && !remote.ModTime.IsZero() && timeDiff(local.ModTime, remote.ModTime) <= time.Second {
-		return CompareResult{Decision: DecisionSkip, Reason: "크기 및 수정 시각 일치"}
+		return CompareResult{Decision: DecisionSkip, Reason: ReasonSizeModTimeMatch}
 	}
-	return CompareResult{Decision: DecisionTransfer, Reason: "수정 시각 불일치"}
+	return CompareResult{Decision: DecisionTransfer, Reason: ReasonModTimeMismatch}
 }
 
 // ParseCompareStrategy는 문자열 이름으로 비교 전략을 생성한다.
@@ -148,7 +170,7 @@ func ParseCompareStrategy(name string) (CompareStrategy, error) {
 	case "size-mtime", "size_mtime":
 		return SizeModTimeStrategy{}, nil
 	default:
-		return nil, fmt.Errorf("알 수 없는 비교 전략: %q (auto, etag, size-mtime 중 선택)", name)
+		return nil, fmt.Errorf("unknown compare strategy %q (valid: auto, etag, size-mtime)", name)
 	}
 }
 
@@ -207,8 +229,11 @@ type SyncEvent struct {
 	Action string `json:"action"`
 	Key    string `json:"key"`
 	Size   int64  `json:"size"`
+	// Reason은 Reason* 상수로 정의된 영문 사유 코드다.
 	Reason string `json:"reason,omitempty"`
-	Err    error  `json:"-"`
+	// DryRun이 true면 실제 저장소 변경 없이 계획으로만 기록된 이벤트다.
+	DryRun bool  `json:"dryRun,omitempty"`
+	Err    error `json:"-"`
 }
 
 // SyncReport는 디렉터리 동기화 전체 결과 요약이다.
@@ -280,7 +305,7 @@ func (s *Syncer) UploadFile(ctx context.Context, localPath, remoteKey string, op
 		local.HasDigests = true
 	}
 
-	reason := "강제 전송"
+	reason := ReasonForceTransfer
 	if !opts.Force {
 		remote, statErr := s.store.Stat(ctx, key)
 		if statErr == nil {
@@ -290,14 +315,14 @@ func (s *Syncer) UploadFile(ctx context.Context, localPath, remoteKey string, op
 			}
 			reason = res.Reason
 		} else if errors.Is(statErr, ErrNotFound) {
-			reason = "원격 객체 없음"
+			reason = ReasonRemoteMissing
 		} else {
 			return SyncEvent{Action: "error", Key: key, Size: local.Size, Err: statErr}, statErr
 		}
 	}
 
 	if opts.DryRun {
-		return SyncEvent{Action: "upload", Key: key, Size: local.Size, Reason: reason + " (dry-run)"}, nil
+		return SyncEvent{Action: "upload", Key: key, Size: local.Size, Reason: reason, DryRun: true}, nil
 	}
 
 	f, err := os.Open(localPath)
@@ -340,7 +365,7 @@ func (s *Syncer) DownloadFile(ctx context.Context, remoteKey, localPath string, 
 		return SyncEvent{Action: "error", Key: key, Err: err}, err
 	}
 
-	reason := "강제 전송"
+	reason := ReasonForceTransfer
 	if !opts.Force {
 		fi, statErr := os.Stat(localPath)
 		if statErr == nil {
@@ -364,14 +389,14 @@ func (s *Syncer) DownloadFile(ctx context.Context, remoteKey, localPath string, 
 			}
 			reason = res.Reason
 		} else if errors.Is(statErr, os.ErrNotExist) {
-			reason = "로컬 파일 없음"
+			reason = ReasonLocalMissing
 		} else {
 			return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: statErr}, statErr
 		}
 	}
 
 	if opts.DryRun {
-		return SyncEvent{Action: "download", Key: key, Size: remote.Size, Reason: reason + " (dry-run)"}, nil
+		return SyncEvent{Action: "download", Key: key, Size: remote.Size, Reason: reason, DryRun: true}, nil
 	}
 
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
@@ -423,13 +448,13 @@ func (s *Syncer) DownloadFile(ctx context.Context, remoteKey, localPath string, 
 	if expectedSHA := remoteSHA256(verifyInfo); expectedSHA != "" {
 		if !strings.EqualFold(expectedSHA, actualSHA) {
 			_ = os.Remove(tmpPath)
-			mErr := fmt.Errorf("%w: 키=%s 기대SHA256=%s 실제SHA256=%s", ErrChecksumMismatch, key, expectedSHA, actualSHA)
+			mErr := fmt.Errorf("%w: key=%s expected_sha256=%s actual_sha256=%s", ErrChecksumMismatch, key, expectedSHA, actualSHA)
 			return SyncEvent{Action: "error", Key: key, Size: written, Err: mErr}, mErr
 		}
 	} else if etag := CleanETag(verifyInfo.ETag); IsSinglePartMD5ETag(etag) {
 		if etag != actualMD5 {
 			_ = os.Remove(tmpPath)
-			mErr := fmt.Errorf("%w: 키=%s 기대ETag=%s 실제MD5=%s", ErrChecksumMismatch, key, etag, actualMD5)
+			mErr := fmt.Errorf("%w: key=%s expected_etag=%s actual_md5=%s", ErrChecksumMismatch, key, etag, actualMD5)
 			return SyncEvent{Action: "error", Key: key, Size: written, Err: mErr}, mErr
 		}
 	}
@@ -516,9 +541,9 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 			local.HasDigests = true
 		}
 
-		reason := "원격 객체 없음"
+		reason := ReasonRemoteMissing
 		if opts.Force {
-			reason = "강제 전송"
+			reason = ReasonForceTransfer
 		} else if remote, exists := remoteMap[job.key]; exists {
 			res := opts.Strategy.ShouldTransfer(local, remote)
 			if res.Decision == DecisionSkip {
@@ -528,7 +553,7 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 		}
 
 		if opts.DryRun {
-			return SyncEvent{Action: "upload", Key: job.key, Size: local.Size, Reason: reason + " (dry-run)"}
+			return SyncEvent{Action: "upload", Key: job.key, Size: local.Size, Reason: reason, DryRun: true}
 		}
 
 		f, err := os.Open(local.Path)
@@ -566,7 +591,7 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 		sort.Strings(extras)
 		if opts.DryRun {
 			for _, k := range extras {
-				ev := SyncEvent{Action: "delete", Key: k, Size: remoteMap[k].Size, Reason: "로컬에 없는 객체 (dry-run)"}
+				ev := SyncEvent{Action: "delete", Key: k, Size: remoteMap[k].Size, Reason: ReasonRemoteExtra, DryRun: true}
 				report.record(ev)
 				if opts.OnEvent != nil {
 					opts.OnEvent(ev)
@@ -596,7 +621,7 @@ func (s *Syncer) deleteRemoteExtras(ctx context.Context, extras []string, remote
 						onEvent(ev)
 					}
 				} else {
-					ev := SyncEvent{Action: "delete", Key: k, Size: remoteMap[k].Size, Reason: "로컬에 없는 객체"}
+					ev := SyncEvent{Action: "delete", Key: k, Size: remoteMap[k].Size, Reason: ReasonRemoteExtra}
 					report.record(ev)
 					if onEvent != nil {
 						onEvent(ev)
@@ -615,7 +640,7 @@ func (s *Syncer) deleteRemoteExtras(ctx context.Context, extras []string, remote
 				onEvent(ev)
 			}
 		} else {
-			ev := SyncEvent{Action: "delete", Key: k, Size: remoteMap[k].Size, Reason: "로컬에 없는 객체"}
+			ev := SyncEvent{Action: "delete", Key: k, Size: remoteMap[k].Size, Reason: ReasonRemoteExtra}
 			report.record(ev)
 			if onEvent != nil {
 				onEvent(ev)
@@ -659,7 +684,7 @@ func (s *Syncer) DownloadDir(ctx context.Context, remotePrefix, localDir string,
 		key := keys[i]
 		rel := strings.TrimPrefix(key, prefix)
 		if rel == "" {
-			return SyncEvent{Action: "skip", Key: key, Reason: "빈 상대 경로"}
+			return SyncEvent{Action: "skip", Key: key, Reason: ReasonEmptyRelativePath}
 		}
 		localPath := filepath.Join(localDir, filepath.FromSlash(rel))
 		ev, _ := s.DownloadFile(ctx, key, localPath, opts)
@@ -686,7 +711,7 @@ func (s *Syncer) DownloadDir(ctx context.Context, remotePrefix, localDir string,
 			rel, _ := filepath.Rel(localDir, p)
 			relKey := filepath.ToSlash(rel)
 			if opts.DryRun {
-				ev := SyncEvent{Action: "delete", Key: relKey, Reason: "원격에 없는 파일 (dry-run)"}
+				ev := SyncEvent{Action: "delete", Key: relKey, Reason: ReasonLocalExtra, DryRun: true}
 				report.record(ev)
 				if opts.OnEvent != nil {
 					opts.OnEvent(ev)
@@ -700,7 +725,7 @@ func (s *Syncer) DownloadDir(ctx context.Context, remotePrefix, localDir string,
 					opts.OnEvent(ev)
 				}
 			} else {
-				ev := SyncEvent{Action: "delete", Key: relKey, Reason: "원격에 없는 파일"}
+				ev := SyncEvent{Action: "delete", Key: relKey, Reason: ReasonLocalExtra}
 				report.record(ev)
 				if opts.OnEvent != nil {
 					opts.OnEvent(ev)

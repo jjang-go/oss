@@ -1,0 +1,63 @@
+{
+  "cli.profile.empty": "No profiles configured.",
+  "cli.profile.header.name": "Profile",
+  "cli.profile.header.driver": "Driver",
+  "cli.profile.header.bucket": "Bucket",
+  "cli.profile.header.region": "Region",
+  "cli.profile.header.endpoint": "Endpoint",
+  "cli.profile.header.access_key": "Access Key",
+  "cli.profile.header.secret_key": "Secret Key",
+  "cli.profile.header.session_token": "Session Token",
+  "cli.ls.truncated": "(More entries exist. Adjust --limit to see more.)",
+  "cli.stat.key": "Key",
+  "cli.stat.size": "Size",
+  "cli.stat.mod_time": "Modified",
+  "cli.stat.etag": "ETag",
+  "cli.stat.type": "Type",
+  "cli.stat.md5": "MD5",
+  "cli.stat.sha256": "SHA-256",
+  "cli.stat.crc32c": "CRC32C",
+  "cli.stat.parts": "Parts",
+  "cli.cp.dry_run_suffix": " (dry-run)",
+  "cli.rm.empty": "No objects to delete.",
+  "cli.rm.summary": "Deleted {{.Deleted}} object(s) (failed: {{.Failed}})",
+  "cli.sync.summary_header": "Sync Summary (strategy: {{.Strategy}})",
+  "cli.sync.uploaded": {
+    "one": "  Uploaded: {{.Count}} file",
+    "other": "  Uploaded: {{.Count}} files"
+  },
+  "cli.sync.downloaded": {
+    "one": "  Downloaded: {{.Count}} file",
+    "other": "  Downloaded: {{.Count}} files"
+  },
+  "cli.sync.skipped": {
+    "one": "  Skipped: {{.Count}} file (saved: {{.Saved}})",
+    "other": "  Skipped: {{.Count}} files (saved: {{.Saved}})"
+  },
+  "cli.sync.deleted": {
+    "one": "  Deleted: {{.Count}} object",
+    "other": "  Deleted: {{.Count}} objects"
+  },
+  "cli.sync.transferred": "  Transferred: {{.Bytes}}",
+  "cli.sync.failed": {
+    "one": "  Failed: {{.Count}} item",
+    "other": "  Failed: {{.Count}} items"
+  },
+  "reason.size_mismatch": "size mismatch",
+  "reason.sha256_match": "SHA-256 match",
+  "reason.sha256_mismatch": "SHA-256 mismatch",
+  "reason.etag_match": "ETag (MD5) match",
+  "reason.etag_mismatch": "ETag (MD5) mismatch",
+  "reason.multipart_etag_match": "multipart ETag match",
+  "reason.etag_uncomparable": "ETag not comparable",
+  "reason.size_mtime_match": "size and modification time match",
+  "reason.mtime_mismatch": "modification time mismatch",
+  "reason.local_digest_missing": "local digest unavailable",
+  "reason.metadata_inconclusive": "metadata inconclusive",
+  "reason.remote_missing": "remote object missing",
+  "reason.local_missing": "local file missing",
+  "reason.force_transfer": "forced transfer",
+  "reason.remote_extra": "extra remote object",
+  "reason.local_extra": "extra local file",
+  "reason.empty_relative_path": "empty relative path"
+}
