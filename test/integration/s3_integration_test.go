@@ -354,3 +354,85 @@ func (s *S3IntegrationSuite) TestWebDAVMountAgainstMinIO() {
 	s.Equal(http.StatusNoContent, res.StatusCode)
 	_ = res.Body.Close()
 }
+
+func (s *S3IntegrationSuite) TestParallelMultipartAndPartialMigrationMinIOToRustFS() {
+	srcDir := s.T().TempDir()
+	files := testutil.GenerateDataset(s.T(), srcDir, 5005, testutil.DatasetOptions{
+		JSONCount:     2,
+		CSVCount:      2,
+		TextCount:     1,
+		BinaryCount:   1,
+		LargeFileSize: 16 * 1024 * 1024, // 16 MiB (5 MiB 파트 기준 4파트 병렬 Range 스트리밍 검증)
+	})
+	tmpPath := filepath.Join(srcDir, "scratch", "ignore.tmp")
+	s.Require().NoError(os.MkdirAll(filepath.Dir(tmpPath), 0o755))
+	s.Require().NoError(os.WriteFile(tmpPath, []byte("temporary"), 0o644))
+
+	minioPrefix := s.runID + "/pm-src/"
+	rustPrefix := s.runID + "/pm-dst/"
+
+	_, err := ossfs.NewSyncer(s.minio).UploadDir(s.ctx, srcDir, minioPrefix, ossfs.SyncOptions{PartSize: ossfs.MinPartSize, Concurrency: 4})
+	s.Require().NoError(err)
+
+	eng := migrate.NewEngine()
+	minioEP := migrate.Endpoint{
+		Name: "minio", Driver: s.minioCfg.driver, Bucket: s.minioCfg.bucket, EndpointURL: s.minioCfg.endpoint, Store: s.minio,
+	}
+	rustEP := migrate.Endpoint{
+		Name: "rustfs", Driver: s.rustCfg.driver, Bucket: s.rustCfg.bucket, EndpointURL: s.rustCfg.endpoint, Store: s.rustfs,
+	}
+
+	opts := migrate.Options{
+		StrategyName:    "auto",
+		PartSize:        ossfs.MinPartSize,
+		Concurrency:     4,
+		PartConcurrency: 4,
+		Filter: migrate.FilterOptions{
+			Include: []string{"*.bin", "*.json"},
+			Exclude: []string{"*.tmp"},
+		},
+	}
+
+	// 기대 대상: JSON 2건 + 소형 bin 1건 + 대용량 16 MiB bin 1건 = 4건
+	var wantCount int
+	var wantBytes int64
+	var largeFile testutil.GeneratedFile
+	for _, f := range files {
+		if strings.HasSuffix(f.RelPath, ".bin") || strings.HasSuffix(f.RelPath, ".json") {
+			wantCount++
+			wantBytes += f.Size
+		}
+		if f.RelPath == "large/multipart-sample.bin" {
+			largeFile = f
+		}
+	}
+
+	rep1, err := eng.Run(s.ctx, minioEP, rustEP, minioPrefix, rustPrefix, opts)
+	s.Require().NoError(err)
+	s.Equal("stream", rep1.Strategy)
+	s.Equal(wantCount, rep1.Migrated)
+	s.Equal(wantBytes, rep1.BytesTransferred)
+
+	// 제외된 파일(.tmp, .csv)이 RustFS에 없어야 한다.
+	_, err = s.rustfs.Stat(s.ctx, rustPrefix+"scratch/ignore.tmp")
+	s.Require().ErrorIs(err, ossfs.ErrNotFound)
+	_, err = s.rustfs.Stat(s.ctx, rustPrefix+"data/csv/catalog-01.csv")
+	s.Require().ErrorIs(err, ossfs.ErrNotFound)
+
+	// 병렬 Range 멀티파트 전송된 16 MiB 객체 SHA-256 무결성 확인
+	rc, _, err := s.rustfs.Get(s.ctx, rustPrefix+largeFile.RelPath, ossfs.GetOptions{RangeEnd: -1})
+	s.Require().NoError(err)
+	gotLarge, err := io.ReadAll(rc)
+	_ = rc.Close()
+	s.Require().NoError(err)
+	sum := sha256.Sum256(gotLarge)
+	s.Equal(largeFile.SHA256, hex.EncodeToString(sum[:]))
+
+	// 동일 조건 재실행 → 0바이트 전송, 전량 스킵 확인
+	rep2, err := eng.Run(s.ctx, minioEP, rustEP, minioPrefix, rustPrefix, opts)
+	s.Require().NoError(err)
+	s.Equal(0, rep2.Migrated)
+	s.Equal(wantCount, rep2.Skipped)
+	s.Equal(int64(0), rep2.BytesTransferred)
+	s.Equal(wantBytes, rep2.BytesSaved)
+}

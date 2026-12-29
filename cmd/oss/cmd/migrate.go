@@ -11,17 +11,22 @@ import (
 
 func newMigrateCmd(opts *Options) *cobra.Command {
 	var (
-		strategy    string
-		dryRun      bool
-		force       bool
-		concurrency int
-		partSize    int64
+		strategy        string
+		dryRun          bool
+		force           bool
+		concurrency     int
+		partConcurrency int
+		partSize        int64
+		includes        []string
+		excludes        []string
+		keys            []string
+		keysFile        string
 	)
 
 	migrateCmd := &cobra.Command{
 		Use:   "migrate <src-profile>:<prefix> <dst-profile>:<prefix>",
 		Short: "Migrate objects between profiles using no-relay-first strategies",
-		Long:  "Automatically selects ServerSideCopy, ManagedTransfer, or zero-disk StreamingWorker between two configured profiles.",
+		Long:  "Automatically selects ServerSideCopy, URLPull, ManagedTransfer (destination-pull first), or parallel Range multipart StreamingWorker between two configured profiles.",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			srcName, srcPrefix, err := splitProfileRef(args[0])
@@ -83,13 +88,28 @@ func newMigrateCmd(opts *Options) *cobra.Command {
 				Store:       dstStore,
 			}
 
+			allKeys := append([]string(nil), keys...)
+			if keysFile != "" {
+				fileKeys, fErr := migrate.LoadKeysFile(keysFile)
+				if fErr != nil {
+					return fErr
+				}
+				allKeys = append(allKeys, fileKeys...)
+			}
+
 			mOpts := migrate.Options{
-				StrategyName: strategy,
-				PartSize:     partSize * 1024 * 1024,
-				Concurrency:  concurrency,
-				DryRun:       dryRun,
-				Force:        force,
-				Logger:       opts.Logger,
+				StrategyName:    strategy,
+				PartSize:        partSize * 1024 * 1024,
+				Concurrency:     concurrency,
+				PartConcurrency: partConcurrency,
+				Filter: migrate.FilterOptions{
+					Include: includes,
+					Exclude: excludes,
+					Keys:    allKeys,
+				},
+				DryRun: dryRun,
+				Force:  force,
+				Logger: opts.Logger,
 			}
 
 			eng := migrate.NewEngine()
@@ -119,11 +139,16 @@ func newMigrateCmd(opts *Options) *cobra.Command {
 		},
 	}
 
-	migrateCmd.Flags().StringVar(&strategy, "strategy", "auto", "Migration strategy (auto, server-side, managed, stream)")
+	migrateCmd.Flags().StringVar(&strategy, "strategy", "auto", "Migration strategy (auto, server-side, url-pull, managed, stream)")
 	migrateCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print migration plan without transferring data")
 	migrateCmd.Flags().BoolVar(&force, "force", false, "Skip checksum comparison and migrate all objects")
-	migrateCmd.Flags().IntVar(&concurrency, "concurrency", 4, "Parallel worker count")
+	migrateCmd.Flags().IntVar(&concurrency, "concurrency", 4, "Parallel object worker count")
+	migrateCmd.Flags().IntVar(&partConcurrency, "part-concurrency", 4, "Parallel Range multipart worker count per large object")
 	migrateCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")
+	migrateCmd.Flags().StringArrayVar(&includes, "include", nil, "Glob pattern to include (repeatable)")
+	migrateCmd.Flags().StringArrayVar(&excludes, "exclude", nil, "Glob pattern to exclude (repeatable, takes precedence)")
+	migrateCmd.Flags().StringArrayVar(&keys, "key", nil, "Explicit object key to migrate (repeatable)")
+	migrateCmd.Flags().StringVar(&keysFile, "keys-file", "", "Path to a newline-delimited list of object keys")
 	return migrateCmd
 }
 

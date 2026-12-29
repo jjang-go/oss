@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,7 +30,7 @@ const (
 	defaultCopyPartBytes = int64(64) * 1024 * 1024       // UploadPartCopy 기본 파트 크기 (64 MiB)
 )
 
-// Store는 AWS S3 / S3 호환 스토리지를 ossfs.Store, ServerSideCopier, BatchDeleter, Presigner로 구현한다.
+// Store는 AWS S3 / S3 호환 스토리지를 ossfs.Store, ServerSideCopier, BatchDeleter, Presigner, MultipartUploader로 구현한다.
 type Store struct {
 	client                 *awss3.Client
 	presignClient          *awss3.PresignClient
@@ -640,6 +642,140 @@ func (s *Store) PresignPut(ctx context.Context, key string, ttl time.Duration) (
 		return "", err
 	}
 	return req.URL, nil
+}
+
+// CreateMultipart는 S3 멀티파트 업로드 세션을 생성하고 UploadId를 반환한다(MultipartUploader 구현).
+func (s *Store) CreateMultipart(ctx context.Context, key string, opts ossfs.MultipartInitOptions) (string, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return "", err
+	}
+	meta := copyMetadata(opts.Metadata)
+	if opts.ChecksumSHA256 != "" {
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		meta[ossfs.MetaKeySHA256] = strings.ToLower(strings.TrimSpace(opts.ChecksumSHA256))
+	}
+	in := &awss3.CreateMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(clean),
+		Metadata: meta,
+	}
+	if opts.ContentType != "" {
+		in.ContentType = aws.String(opts.ContentType)
+	}
+	out, err := s.client.CreateMultipartUpload(ctx, in)
+	if err != nil {
+		return "", mapS3Error(err, clean)
+	}
+	return aws.ToString(out.UploadId), nil
+}
+
+// UploadPart는 단일 파트를 버퍼에 읽어 MD5 검증 및 Content-MD5 헤더와 함께 업로드한다(MultipartUploader 구현).
+func (s *Store) UploadPart(ctx context.Context, key, uploadID string, partNumber int, r io.Reader, size int64, contentMD5Hex string) (ossfs.CompletedPart, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.CompletedPart{}, err
+	}
+	if partNumber < 1 {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part number must be >= 1", ossfs.ErrInvalidKey)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return ossfs.CompletedPart{}, err
+	}
+	if size > 0 && int64(len(data)) != size {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part size mismatch expected=%d actual=%d", ossfs.ErrChecksumMismatch, size, len(data))
+	}
+
+	sum := md5.Sum(data)
+	actualHex := hex.EncodeToString(sum[:])
+	if contentMD5Hex != "" && !strings.EqualFold(strings.TrimSpace(contentMD5Hex), actualHex) {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part md5 expected=%s actual=%s", ossfs.ErrChecksumMismatch, contentMD5Hex, actualHex)
+	}
+	md5B64 := base64.StdEncoding.EncodeToString(sum[:])
+
+	out, err := s.client.UploadPart(ctx, &awss3.UploadPartInput{
+		Bucket:        aws.String(s.bucket),
+		Key:           aws.String(clean),
+		UploadId:      aws.String(uploadID),
+		PartNumber:    aws.Int32(int32(partNumber)),
+		Body:          bytes.NewReader(data),
+		ContentLength: aws.Int64(int64(len(data))),
+		ContentMD5:    aws.String(md5B64),
+	})
+	if err != nil {
+		return ossfs.CompletedPart{}, mapS3Error(err, clean)
+	}
+	return ossfs.CompletedPart{
+		PartNumber: partNumber,
+		ETag:       ossfs.CleanETag(aws.ToString(out.ETag)),
+	}, nil
+}
+
+// CompleteMultipart는 업로드된 파트를 번호 오름차순으로 정렬해 멀티파트 업로드를 확정한다(MultipartUploader 구현).
+func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, parts []ossfs.CompletedPart, _ ossfs.MultipartInitOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	sorted := make([]ossfs.CompletedPart, len(parts))
+	copy(sorted, parts)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].PartNumber < sorted[j].PartNumber })
+
+	completed := make([]types.CompletedPart, 0, len(sorted))
+	for _, p := range sorted {
+		var etag *string
+		if cleanETag := ossfs.CleanETag(p.ETag); cleanETag != "" {
+			etag = aws.String(`"` + cleanETag + `"`)
+		}
+		completed = append(completed, types.CompletedPart{
+			PartNumber: aws.Int32(int32(p.PartNumber)),
+			ETag:       etag,
+		})
+	}
+
+	compOut, err := s.client.CompleteMultipartUpload(ctx, &awss3.CompleteMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(clean),
+		UploadId: aws.String(uploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{
+			Parts: completed,
+		},
+	})
+	if err != nil {
+		return ossfs.ObjectInfo{}, mapS3Error(err, clean)
+	}
+	if st, sErr := s.Stat(ctx, clean); sErr == nil {
+		st.MultipartPartCount = len(sorted)
+		return st, nil
+	}
+	return ossfs.ObjectInfo{
+		Key:                clean,
+		ModTime:            time.Now().UTC(),
+		ETag:               ossfs.CleanETag(aws.ToString(compOut.ETag)),
+		MultipartPartCount: len(sorted),
+	}, nil
+}
+
+// AbortMultipart는 부모 컨텍스트가 취소된 상태에서도 미완료 멀티파트 업로드를 회수한다(MultipartUploader 구현).
+func (s *Store) AbortMultipart(ctx context.Context, key, uploadID string) error {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return err
+	}
+	abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	_, err = s.client.AbortMultipartUpload(abortCtx, &awss3.AbortMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(clean),
+		UploadId: aws.String(uploadID),
+	})
+	if err != nil {
+		return mapS3Error(err, clean)
+	}
+	return nil
 }
 
 // Close는 AWS SDK HTTP 클라이언트가 별도 정리를 요구하지 않으므로 nil을 반환한다.

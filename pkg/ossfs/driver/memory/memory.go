@@ -34,11 +34,24 @@ type storedObject struct {
 	multipartPartCount int
 }
 
-// Store는 메모리 안에서 ossfs.Store, ServerSideCopier, BatchDeleter를 구현한다.
+type pendingMultipartPart struct {
+	data []byte
+	etag string
+}
+
+type pendingMultipart struct {
+	key   string
+	opts  ossfs.MultipartInitOptions
+	parts map[int]pendingMultipartPart
+}
+
+// Store는 메모리 안에서 ossfs.Store, ServerSideCopier, BatchDeleter, MultipartUploader를 구현한다.
 type Store struct {
-	mu       sync.RWMutex
-	objects  map[string]*storedObject
-	partSize int64
+	mu           sync.RWMutex
+	objects      map[string]*storedObject
+	uploads      map[string]*pendingMultipart
+	nextUploadID uint64
+	partSize     int64
 }
 
 // New는 새 인메모리 Store를 생성한다. partSize가 0 이하이면 ossfs.DefaultPartSize를 사용한다.
@@ -48,8 +61,16 @@ func New(partSize int64) *Store {
 	}
 	return &Store{
 		objects:  make(map[string]*storedObject),
+		uploads:  make(map[string]*pendingMultipart),
 		partSize: partSize,
 	}
+}
+
+// ActiveMultipartCount는 현재 완료·중단되지 않고 남아 있는 멀티파트 세션 수를 반환한다.
+func (s *Store) ActiveMultipartCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.uploads)
 }
 
 // SetRawObject는 테스트에서 임의의 ETag/메타데이터(예: SSE-KMS 시뮬레이션)를 가진 객체를 직접 심을 때 사용한다.
@@ -391,6 +412,172 @@ func (s *Store) DeleteBatch(_ context.Context, keys []string) ([]ossfs.DeleteErr
 		delete(s.objects, clean)
 	}
 	return errs, nil
+}
+
+// CreateMultipart는 새 인메모리 멀티파트 업로드 세션을 생성한다.
+func (s *Store) CreateMultipart(_ context.Context, key string, opts ossfs.MultipartInitOptions) (string, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextUploadID++
+	id := fmt.Sprintf("mem-mp-%d", s.nextUploadID)
+	s.uploads[id] = &pendingMultipart{
+		key: clean,
+		opts: ossfs.MultipartInitOptions{
+			ContentType:    opts.ContentType,
+			ChecksumSHA256: opts.ChecksumSHA256,
+			Metadata:       copyMap(opts.Metadata),
+		},
+		parts: make(map[int]pendingMultipartPart),
+	}
+	return id, nil
+}
+
+// UploadPart는 개별 파트의 길이·MD5를 검증해 세션에 저장한다.
+func (s *Store) UploadPart(_ context.Context, key, uploadID string, partNumber int, r io.Reader, size int64, contentMD5Hex string) (ossfs.CompletedPart, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.CompletedPart{}, err
+	}
+	if partNumber < 1 {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part number must be >= 1", ossfs.ErrInvalidKey)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return ossfs.CompletedPart{}, err
+	}
+	if size > 0 && int64(len(data)) != size {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part size mismatch expected=%d actual=%d", ossfs.ErrChecksumMismatch, size, len(data))
+	}
+
+	sum := md5.Sum(data)
+	md5Hex := hex.EncodeToString(sum[:])
+	if contentMD5Hex != "" && !strings.EqualFold(strings.TrimSpace(contentMD5Hex), md5Hex) {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part md5 expected=%s actual=%s", ossfs.ErrChecksumMismatch, contentMD5Hex, md5Hex)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.uploads[uploadID]
+	if !ok || sess.key != clean {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: multipart upload %s", ossfs.ErrNotFound, uploadID)
+	}
+	sess.parts[partNumber] = pendingMultipartPart{data: data, etag: md5Hex}
+	return ossfs.CompletedPart{PartNumber: partNumber, ETag: md5Hex}, nil
+}
+
+// CompleteMultipart는 파트 번호 오름차순으로 데이터를 병합하고 무결성을 검증해 객체를 확정한다.
+func (s *Store) CompleteMultipart(_ context.Context, key, uploadID string, parts []ossfs.CompletedPart, opts ossfs.MultipartInitOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	if len(parts) == 0 {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: no multipart parts provided", ossfs.ErrInvalidKey)
+	}
+
+	sorted := make([]ossfs.CompletedPart, len(parts))
+	copy(sorted, parts)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].PartNumber < sorted[j].PartNumber })
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.uploads[uploadID]
+	if !ok || sess.key != clean {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: multipart upload %s", ossfs.ErrNotFound, uploadID)
+	}
+
+	var (
+		merged      bytes.Buffer
+		combinedMD5 = md5.New()
+	)
+	for _, p := range sorted {
+		stored, exists := sess.parts[p.PartNumber]
+		if !exists {
+			return ossfs.ObjectInfo{}, fmt.Errorf("%w: missing part %d", ossfs.ErrNotFound, p.PartNumber)
+		}
+		if p.ETag != "" && ossfs.CleanETag(p.ETag) != stored.etag {
+			return ossfs.ObjectInfo{}, fmt.Errorf("%w: part %d etag mismatch", ossfs.ErrChecksumMismatch, p.PartNumber)
+		}
+		merged.Write(stored.data)
+		rawETag, _ := hex.DecodeString(stored.etag)
+		combinedMD5.Write(rawETag)
+	}
+
+	data := merged.Bytes()
+	md5Sum := md5.Sum(data)
+	md5Hex := hex.EncodeToString(md5Sum[:])
+	shaSum := sha256.Sum256(data)
+	shaHex := hex.EncodeToString(shaSum[:])
+
+	expectedSHA := opts.ChecksumSHA256
+	if expectedSHA == "" {
+		expectedSHA = sess.opts.ChecksumSHA256
+	}
+	if expectedSHA != "" && !strings.EqualFold(strings.TrimSpace(expectedSHA), shaHex) {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: sha256 expected=%s actual=%s", ossfs.ErrChecksumMismatch, expectedSHA, shaHex)
+	}
+
+	var etag string
+	if len(sorted) == 1 {
+		etag = md5Hex
+	} else {
+		etag = fmt.Sprintf("%s-%d", hex.EncodeToString(combinedMD5.Sum(nil)), len(sorted))
+	}
+
+	meta := copyMap(sess.opts.Metadata)
+	if len(opts.Metadata) > 0 {
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		for k, v := range opts.Metadata {
+			meta[k] = v
+		}
+	}
+	if expectedSHA != "" {
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		meta[ossfs.MetaKeySHA256] = strings.ToLower(strings.TrimSpace(expectedSHA))
+	}
+
+	ct := opts.ContentType
+	if ct == "" {
+		ct = sess.opts.ContentType
+	}
+
+	obj := &storedObject{
+		data:        data,
+		modTime:     time.Now().UTC(),
+		etag:        etag,
+		contentType: ct,
+		checksums: ossfs.Checksums{
+			MD5:    md5Hex,
+			SHA256: shaHex,
+		},
+		metadata:           meta,
+		multipartPartCount: len(sorted),
+	}
+	s.objects[clean] = obj
+	delete(s.uploads, uploadID)
+	return s.toInfo(clean, obj), nil
+}
+
+// AbortMultipart는 진행 중인 멀티파트 업로드 세션을 폐기한다.
+func (s *Store) AbortMultipart(_ context.Context, key, uploadID string) error {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess, ok := s.uploads[uploadID]; ok && sess.key == clean {
+		delete(s.uploads, uploadID)
+	}
+	return nil
 }
 
 // Close는 인메모리 저장소에서는 정리할 외부 리소스가 없어 nil을 반환한다.

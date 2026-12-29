@@ -142,6 +142,32 @@ func TestCLIMigrateBetweenProfiles(t *testing.T) {
 	out, err = run("--lang", "ko", "migrate", "src:src/", "dst:dst/")
 	require.NoError(t, err)
 	assert.Contains(t, out, "건너뜀: 1건")
+
+	// 부분 마이그레이션 플래그(--include, --exclude, --key, --keys-file, --part-concurrency) 검증
+	_, err = srcMem.Put(context.Background(), "batch/keep.json", bytes.NewReader([]byte(`{"ok":true}`)), ossfs.PutOptions{})
+	require.NoError(t, err)
+	_, err = srcMem.Put(context.Background(), "batch/skip.tmp", bytes.NewReader([]byte("tmp")), ossfs.PutOptions{})
+	require.NoError(t, err)
+	_, err = srcMem.Put(context.Background(), "batch/from-file.txt", bytes.NewReader([]byte("file-key")), ossfs.PutOptions{})
+	require.NoError(t, err)
+
+	out, err = run("migrate", "src:batch/", "dst:filtered/", "--include", "*.json", "--exclude", "*.tmp", "--part-concurrency", "2")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Migrated: 1 object")
+	_, err = dstMem.Stat(context.Background(), "filtered/keep.json")
+	require.NoError(t, err)
+	_, err = dstMem.Stat(context.Background(), "filtered/skip.tmp")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
+
+	keysFile := filepath.Join(t.TempDir(), "keys.txt")
+	require.NoError(t, os.WriteFile(keysFile, []byte("# comment\nbatch/from-file.txt\n"), 0o600))
+	out, err = run("migrate", "src:", "dst:bykey/", "--key", "batch/keep.json", "--keys-file", keysFile)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Migrated: 2 objects")
+	_, err = dstMem.Stat(context.Background(), "bykey/batch/keep.json")
+	require.NoError(t, err)
+	_, err = dstMem.Stat(context.Background(), "bykey/batch/from-file.txt")
+	require.NoError(t, err)
 }
 
 func TestCLIAuthKeyringLifecycle(t *testing.T) {

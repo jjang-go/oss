@@ -49,15 +49,19 @@ type ProfileSummary struct {
 
 // MigrateRequest는 비동기 마이그레이션 작업 시작 요청이다.
 type MigrateRequest struct {
-	SrcProfile  string `json:"srcProfile"`
-	SrcPrefix   string `json:"srcPrefix"`
-	DstProfile  string `json:"dstProfile"`
-	DstPrefix   string `json:"dstPrefix"`
-	Strategy    string `json:"strategy"`
-	DryRun      bool   `json:"dryRun"`
-	Force       bool   `json:"force"`
-	Concurrency int    `json:"concurrency"`
-	PartSizeMB  int64  `json:"partSizeMB"`
+	SrcProfile      string   `json:"srcProfile"`
+	SrcPrefix       string   `json:"srcPrefix"`
+	DstProfile      string   `json:"dstProfile"`
+	DstPrefix       string   `json:"dstPrefix"`
+	Strategy        string   `json:"strategy"`
+	DryRun          bool     `json:"dryRun"`
+	Force           bool     `json:"force"`
+	Concurrency     int      `json:"concurrency"`
+	PartConcurrency int      `json:"partConcurrency"`
+	PartSizeMB      int64    `json:"partSizeMB"`
+	Include         []string `json:"include,omitempty"`
+	Exclude         []string `json:"exclude,omitempty"`
+	Keys            []string `json:"keys,omitempty"`
 }
 
 // JobInfo는 비동기 전송/마이그레이션 작업의 현재 상태를 나타낸다.
@@ -323,12 +327,18 @@ func (s *Service) StartMigration(ctx context.Context, req MigrateRequest) (JobIn
 		defer dstStore.Close()
 
 		mOpts := migrate.Options{
-			StrategyName: req.Strategy,
-			PartSize:     req.PartSizeMB * 1024 * 1024,
-			Concurrency:  req.Concurrency,
-			DryRun:       req.DryRun,
-			Force:        req.Force,
-			Logger:       s.opts.Logger,
+			StrategyName:    req.Strategy,
+			PartSize:        req.PartSizeMB * 1024 * 1024,
+			Concurrency:     req.Concurrency,
+			PartConcurrency: req.PartConcurrency,
+			Filter: migrate.FilterOptions{
+				Include: req.Include,
+				Exclude: req.Exclude,
+				Keys:    req.Keys,
+			},
+			DryRun: req.DryRun,
+			Force:  req.Force,
+			Logger: s.opts.Logger,
 			OnEvent: func(ev migrate.Event) {
 				s.mu.Lock()
 				cur := s.jobs[id]

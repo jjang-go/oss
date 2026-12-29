@@ -23,6 +23,9 @@
 | **Phase 2** | 완료 | Bubbletea TUI 및 무중계 우선 마이그레이션 엔진 + 영문 오류·zap·i18n 기반 | `internal/logging`, `internal/i18n`, `internal/migrate`, `internal/tui`, `oss migrate`, `oss tui` | [phase2-tui-migration.md](./specs/phase2-tui-migration.md) |
 | **Phase 3** | 완료 | 웹 UI 및 Wails 데스크톱 앱 | `internal/app`, `internal/server`, `cmd/oss-server`(Echo v5), `web/`(React+Tailwind+shadcn/ui), `desktop/`(Wails) | [phase3-web-desktop.md](./specs/phase3-web-desktop.md) |
 | **Phase 4** | 완료 | OS 파일 탐색기 마운트 | `internal/mount`, `cmd/oss-mount`(macOS·Linux·Windows WebDAV 브리지, 캐시·쓰기 버퍼·ETag 충돌 감지) | [phase4-mount.md](./specs/phase4-mount.md) |
+| **Phase 5** | 완료 | 마이그레이션 엔진 고도화 (목적지 Pull 우선·출발지 Push 차선, 부분 이전, `URLPull`, 병렬 Range 멀티파트) | `pkg/ossfs`(`MultipartUploader`·`URLCopier`), `internal/migrate`(라우팅·필터·매니페스트 수명주기·병렬 스트리밍), `cmd/oss` 마이그레이션 플래그 | [phase5-advanced-migration.md](./specs/phase5-advanced-migration.md) |
+| **Phase 6** | 계획 | Microsoft Azure Blob Storage 드라이버 및 `Put Blob/Block From URL` 무중계 연동 (단독 PR) | `pkg/ossfs/driver/azblob`, Azurite 통합 테스트 | [phase6-azure-blob.md](./specs/phase6-azure-blob.md) |
+| **Phase 7** | 계획 | Google Cloud Storage 드라이버 및 Storage Transfer Service 매니지드 Pull 어댑터 (단독 PR) | `pkg/ossfs/driver/gcs`, GCP STS 어댑터, `fake-gcs-server` 통합 테스트 | [phase7-gcp-gcs.md](./specs/phase7-gcp-gcs.md) |
 
 ## 의존 순서
 
@@ -31,17 +34,31 @@ Phase 1 (pkg/ossfs + S3/S3-compat + 증분 sync + CLI)
    ├── Phase 2 (TUI + 마이그레이션 엔진)
    ├── Phase 3 (Echo v5 API + Web UI + Wails 앱)
    └── Phase 4 (OS 마운트 데몬)
+
+Phase 2~4 완료
+   └── Phase 5 (마이그레이션 라우팅·부분 이전·병렬 스트리밍 고도화)
+          └── Phase 6 (Azure Blob 드라이버 + URLCopier 단독 PR)
+                 └── Phase 7 (GCP GCS 드라이버 + STS 어댑터 단독 PR)
 ```
 
-Phase 1의 `pkg/ossfs` 인터페이스가 안정화되면 Phase 2, 3, 4는 공통 코어 위에서 병행 진행할 수 있다.
+Phase 5가 `MultipartUploader`, `URLCopier`, 목적지 Pull 우선 배치 매니페스트 규약을 확정해야 Phase 6(Azure)과 Phase 7(GCP)이 코어 수정 없이 각자 단독 PR로 붙을 수 있다.
 
 ## 디렉터리 구조
 
-- `pkg/ossfs/`: 외부 재사용 가능한 Object Storage 공용 패키지 및 드라이버(`driver/memory`, `driver/s3`)
+- `pkg/ossfs/`: 외부 재사용 가능한 Object Storage 공용 패키지 및 드라이버(`driver/memory`, `driver/s3`; 향후 `driver/azblob`, `driver/gcs`)
 - `internal/config/`: Viper 기반 프로파일·환경 변수 설정 로더
+- `internal/secret/`: OS 키체인(`zalando/go-keyring`) 기반 크로스플랫폼 비밀값 저장소
+- `internal/logging/`: `uber-go/zap` 기반 영문 구조화 로거
+- `internal/i18n/`: `go-i18n/v2` 기반 다국어 메시지 카탈로그(`en`, `ko`)
+- `internal/migrate/`: 무중계 우선 라우팅·부분 이전·병렬 멀티파트 스트리밍 마이그레이션 엔진
+- `internal/tui/`: Bubbletea 기반 대화형 탐색기
+- `internal/app/`: Echo v5 서버와 Wails 데스크톱 앱이 공유하는 애플리케이션 서비스 계층
+- `internal/server/`: Echo v5 REST API 및 SSE 서버
+- `internal/mount/`: VFS 캐시·쓰기 버퍼·ETag 충돌 감지 및 WebDAV 브리지
 - `cmd/oss/`: Cobra CLI 진입점
-- `cmd/oss-server/`: Phase 3 Echo v5 API 서버 예약 디렉터리
-- `cmd/oss-mount/`: Phase 4 파일 탐색기 마운트 데몬 예약 디렉터리
-- `web/`: Phase 3 React + Tailwind + shadcn/ui 웹 프론트엔드 예약 디렉터리
-- `desktop/`: Phase 3 Wails 데스크톱 앱 예약 디렉터리
+- `cmd/oss-server/`: Echo v5 API 서버 진입점
+- `cmd/oss-mount/`: OS 파일 탐색기 마운트 데몬 진입점
+- `web/`: React + Tailwind + shadcn/ui 공용 웹·데스크톱 프론트엔드
+- `desktop/`: Wails 데스크톱 앱 바인딩 및 진입점
+- `test/`: `gofakeit` 테스트 데이터 생성기 및 MinIO·RustFS Docker 통합 테스트
 - `docs/`: 로드맵 및 단계별 SSoT 기능 명세

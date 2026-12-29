@@ -1,20 +1,31 @@
 // Package migrate는 로컬 서버 중계를 최소화하는 전략 기반 Object Storage 마이그레이션 엔진을 제공한다.
-// 전략 선택 우선순위는 동일 CSP 서버사이드 복사(ServerSideCopy) → 매니지드 Pull 오케스트레이션(ManagedTransfer)
-// → 디스크 무사용 메모리 파이프 스트리밍(StreamingWorker) 순이다.
+// 전략 선택 우선순위는 동일 CSP 서버사이드 복사(ServerSideCopy) → 원격 URL 직접 Pull(URLPull)
+// → 매니지드 오케스트레이션(ManagedTransfer, 목적지 Pull 우선·출발지 Push 차선)
+// → 디스크 무사용 파이프 및 대용량 병렬 Range 멀티파트 스트리밍(StreamingWorker) 순이다.
 package migrate
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
+	"path"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/jjang-go/oss/pkg/ossfs"
+)
+
+const (
+	// DefaultManagedMinObjects는 auto 모드에서 배치 매니지드 프로바이더를 자동 선택하는 최소 객체 수다.
+	DefaultManagedMinObjects = 32
+	// DefaultManagedMinBytes는 auto 모드에서 배치 매니지드 프로바이더를 자동 선택하는 최소 총 용량(64 MiB)이다.
+	DefaultManagedMinBytes int64 = 64 * 1024 * 1024
+	// DefaultPresignTTL은 URLPull 전략에서 발급하는 사전 서명 URL의 기본 유효 기간이다.
+	DefaultPresignTTL = 30 * time.Minute
 )
 
 // Endpoint는 마이그레이션 소스 또는 타겟 스토리지 정보와 연결된 Store를 담는다.
@@ -29,14 +40,20 @@ type Endpoint struct {
 
 // Options는 마이그레이션 계획/실행 시 사용하는 공통 옵션이다.
 type Options struct {
-	// StrategyName은 "auto", "server-side", "managed", "stream" 중 하나다.
-	StrategyName string
-	PartSize     int64
-	Concurrency  int
-	DryRun       bool
-	Force        bool
-	Logger       *zap.Logger
-	OnEvent      func(Event)
+	// StrategyName은 "auto", "server-side", "url-pull", "managed", "stream" 중 하나다.
+	StrategyName            string
+	PartSize                int64
+	Concurrency             int
+	PartConcurrency         int
+	PresignTTL              time.Duration
+	Filter                  FilterOptions
+	ManagedMinObjects       int
+	ManagedMinBytes         int64
+	DisableManagedThreshold bool
+	DryRun                  bool
+	Force                   bool
+	Logger                  *zap.Logger
+	OnEvent                 func(Event)
 }
 
 func (o *Options) normalize() {
@@ -48,6 +65,18 @@ func (o *Options) normalize() {
 	}
 	if o.Concurrency <= 0 {
 		o.Concurrency = 4
+	}
+	if o.PartConcurrency <= 0 {
+		o.PartConcurrency = DefaultPartConcurrency
+	}
+	if o.PresignTTL <= 0 {
+		o.PresignTTL = DefaultPresignTTL
+	}
+	if o.ManagedMinObjects <= 0 {
+		o.ManagedMinObjects = DefaultManagedMinObjects
+	}
+	if o.ManagedMinBytes <= 0 {
+		o.ManagedMinBytes = DefaultManagedMinBytes
 	}
 }
 
@@ -65,12 +94,13 @@ type Event struct {
 
 // MigrationPlan은 실행 전 사전 계산된 마이그레이션 계획이다.
 type MigrationPlan struct {
-	Strategy           string `json:"strategy"`
-	RelaysThroughLocal bool   `json:"relaysThroughLocal"`
-	ToTransfer         int    `json:"toTransfer"`
-	ToSkip             int    `json:"toSkip"`
-	BytesToTransfer    int64  `json:"bytesToTransfer"`
-	BytesSaved         int64  `json:"bytesSaved"`
+	Strategy           string  `json:"strategy"`
+	RelaysThroughLocal bool    `json:"relaysThroughLocal"`
+	FallbackReason     string  `json:"fallbackReason,omitempty"`
+	ToTransfer         int     `json:"toTransfer"`
+	ToSkip             int     `json:"toSkip"`
+	BytesToTransfer    int64   `json:"bytesToTransfer"`
+	BytesSaved         int64   `json:"bytesSaved"`
 	Items              []Event `json:"items,omitempty"`
 }
 
@@ -78,6 +108,7 @@ type MigrationPlan struct {
 type MigrationReport struct {
 	Strategy           string  `json:"strategy"`
 	RelaysThroughLocal bool    `json:"relaysThroughLocal"`
+	FallbackReason     string  `json:"fallbackReason,omitempty"`
 	Migrated           int     `json:"migrated"`
 	Skipped            int     `json:"skipped"`
 	Failed             int     `json:"failed"`
@@ -93,48 +124,6 @@ type Strategy interface {
 	// RelaysThroughLocal이 false면 데이터가 현재 프로세스를 거치지 않는 무중계 전송이다.
 	RelaysThroughLocal() bool
 	MigrateObject(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectInfo, dstKey string, opts Options) error
-}
-
-// ManagedTransferProvider는 AWS DataSync, GCP STS, R2 Super Slurper, Azure Put Block From URL 같은
-// CSP 네이티브 무중계 Pull 전송 어댑터를 연결하기 위한 확장 인터페이스다.
-type ManagedTransferProvider interface {
-	Name() string
-	CanHandle(src, dst Endpoint) bool
-	TransferObject(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectInfo, dstKey string, opts Options) error
-}
-
-var (
-	managedMu        sync.RWMutex
-	managedProviders = make([]ManagedTransferProvider, 0)
-)
-
-// RegisterManagedProvider는 매니지드 Pull 어댑터를 레지스트리에 등록한다.
-func RegisterManagedProvider(p ManagedTransferProvider) {
-	if p == nil {
-		return
-	}
-	managedMu.Lock()
-	defer managedMu.Unlock()
-	managedProviders = append(managedProviders, p)
-}
-
-// ResetManagedProviders는 테스트 격리를 위해 등록된 매니지드 어댑터 목록을 비운다.
-func ResetManagedProviders() {
-	managedMu.Lock()
-	defer managedMu.Unlock()
-	managedProviders = nil
-}
-
-// FindManagedProvider는 소스와 타겟 조합을 처리할 수 있는 매니지드 Pull 어댑터를 찾는다.
-func FindManagedProvider(src, dst Endpoint) (ManagedTransferProvider, bool) {
-	managedMu.RLock()
-	defer managedMu.RUnlock()
-	for _, p := range managedProviders {
-		if p.CanHandle(src, dst) {
-			return p, true
-		}
-	}
-	return nil, false
 }
 
 // ServerSideCopyStrategy는 동일 CSP/엔드포인트 간 CopyObject로 로컬 중계 없이 복사한다.
@@ -166,13 +155,16 @@ func (ServerSideCopyStrategy) MigrateObject(ctx context.Context, src, dst Endpoi
 	return err
 }
 
-// ManagedTransferStrategy는 등록된 CSP 매니지드 Pull 어댑터에 이전을 위임한다.
+// ManagedTransferStrategy는 등록된 CSP 매니지드 어댑터(목적지 Pull 우선, 출발지 Push 차선)에 이전을 위임한다.
 type ManagedTransferStrategy struct{}
 
 func (ManagedTransferStrategy) Name() string             { return "managed" }
 func (ManagedTransferStrategy) RelaysThroughLocal() bool { return false }
 
 func (ManagedTransferStrategy) CanHandle(src, dst Endpoint) bool {
+	if _, ok := FindManagedBatchProvider(src, dst); ok {
+		return true
+	}
 	_, ok := FindManagedProvider(src, dst)
 	return ok
 }
@@ -180,60 +172,12 @@ func (ManagedTransferStrategy) CanHandle(src, dst Endpoint) bool {
 func (ManagedTransferStrategy) MigrateObject(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectInfo, dstKey string, opts Options) error {
 	provider, ok := FindManagedProvider(src, dst)
 	if !ok {
-		return fmt.Errorf("%w: no managed transfer provider registered for %s -> %s", ossfs.ErrNotSupported, src.Driver, dst.Driver)
+		return fmt.Errorf("%w: no per-object managed transfer provider registered for %s -> %s", ossfs.ErrNotSupported, src.Driver, dst.Driver)
 	}
 	return provider.TransferObject(ctx, src, dst, obj, dstKey, opts)
 }
 
-// StreamingWorkerStrategy는 디스크를 거치지 않고 io.Pipe 메모리 파이프로 소스와 타겟을 직결 스트리밍한다.
-type StreamingWorkerStrategy struct{}
-
-func (StreamingWorkerStrategy) Name() string             { return "stream" }
-func (StreamingWorkerStrategy) RelaysThroughLocal() bool { return true }
-func (StreamingWorkerStrategy) CanHandle(_, _ Endpoint) bool {
-	return true
-}
-
-func (StreamingWorkerStrategy) MigrateObject(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectInfo, dstKey string, opts Options) error {
-	rc, getInfo, err := src.Store.Get(ctx, obj.Key, ossfs.GetOptions{RangeEnd: -1})
-	if err != nil {
-		return err
-	}
-
-	pr, pw := io.Pipe()
-	copyErrCh := make(chan error, 1)
-	go func() {
-		_, cErr := io.Copy(pw, rc)
-		_ = rc.Close()
-		_ = pw.CloseWithError(cErr)
-		copyErrCh <- cErr
-	}()
-
-	putOpts := ossfs.PutOptions{
-		ContentType:    getInfo.ContentType,
-		ContentLength:  getInfo.Size,
-		ChecksumSHA256: getInfo.Checksums.SHA256,
-		Metadata:       getInfo.Metadata,
-		PartSize:       opts.PartSize,
-	}
-	if putOpts.ContentType == "" {
-		putOpts.ContentType = obj.ContentType
-	}
-	if putOpts.ContentLength == 0 {
-		putOpts.ContentLength = obj.Size
-	}
-
-	_, putErr := dst.Store.Put(ctx, dstKey, pr, putOpts)
-	// Put이 먼저 실패하거나 조기 종료하면 파이프 읽기를 닫아 copy goroutine이 멈추지 않게 한다.
-	_ = pr.CloseWithError(putErr)
-	copyErr := <-copyErrCh
-	if putErr != nil {
-		return putErr
-	}
-	return copyErr
-}
-
-// Engine은 전략 선택, 사전 계획(Plan), 병렬 이어받기 실행(Run)을 담당한다.
+// Engine은 전략 선택, 사전 계획(Plan), 배치/병렬 이어받기 실행(Run)을 담당한다.
 type Engine struct{}
 
 // NewEngine은 기본 마이그레이션 엔진을 생성한다.
@@ -242,12 +186,13 @@ func NewEngine() *Engine {
 }
 
 // SelectStrategy는 요청된 전략 이름에 따라 실행 전략을 고른다.
-// "auto"일 때는 ServerSideCopy → ManagedTransfer → StreamingWorker 순으로 무중계를 우선한다.
+// "auto"일 때는 ServerSideCopy → URLPull → ManagedTransfer(Pull 우선) → StreamingWorker 순으로 무중계를 우선한다.
 func (e *Engine) SelectStrategy(src, dst Endpoint, name string) (Strategy, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "auto":
 		candidates := []Strategy{
 			ServerSideCopyStrategy{},
+			URLPullStrategy{},
 			ManagedTransferStrategy{},
 			StreamingWorkerStrategy{},
 		}
@@ -263,6 +208,12 @@ func (e *Engine) SelectStrategy(src, dst Endpoint, name string) (Strategy, error
 			return nil, fmt.Errorf("%w: server-side copy is unavailable for %s -> %s", ossfs.ErrNotSupported, src.Name, dst.Name)
 		}
 		return s, nil
+	case "url-pull":
+		s := URLPullStrategy{}
+		if !s.CanHandle(src, dst) {
+			return nil, fmt.Errorf("%w: url-pull is unavailable for %s -> %s", ossfs.ErrNotSupported, src.Name, dst.Name)
+		}
+		return s, nil
 	case "managed":
 		s := ManagedTransferStrategy{}
 		if !s.CanHandle(src, dst) {
@@ -272,68 +223,88 @@ func (e *Engine) SelectStrategy(src, dst Endpoint, name string) (Strategy, error
 	case "stream":
 		return StreamingWorkerStrategy{}, nil
 	default:
-		return nil, fmt.Errorf("migrate: unknown strategy %q (valid: auto, server-side, managed, stream)", name)
+		return nil, fmt.Errorf("migrate: unknown strategy %q (valid: auto, server-side, url-pull, managed, stream)", name)
 	}
+}
+
+type planData struct {
+	plan           MigrationPlan
+	strat          Strategy
+	batchProvider  ManagedBatchProvider
+	srcPrefixClean string
+	dstPrefixClean string
+	srcObjects     map[string]ossfs.ObjectInfo
+	toTransfer     []TransferItem
 }
 
 // Plan은 실제 데이터 이동 없이 선택 전략, 예상 전송 건수/바이트, 건너뛸 건수/절감 바이트를 계산한다.
 func (e *Engine) Plan(ctx context.Context, src, dst Endpoint, srcPrefix, dstPrefix string, opts Options) (MigrationPlan, error) {
+	pd, err := e.buildPlan(ctx, src, dst, srcPrefix, dstPrefix, opts)
+	if err != nil {
+		return MigrationPlan{}, err
+	}
+	return pd.plan, nil
+}
+
+func (e *Engine) buildPlan(ctx context.Context, src, dst Endpoint, srcPrefix, dstPrefix string, opts Options) (*planData, error) {
 	opts.normalize()
+	stratName := strings.ToLower(strings.TrimSpace(opts.StrategyName))
+	isAuto := stratName == "" || stratName == "auto"
+
 	strat, err := e.SelectStrategy(src, dst, opts.StrategyName)
 	if err != nil {
-		return MigrationPlan{}, err
+		return nil, err
 	}
 
-	srcClean, err := normalizeDirPrefix(srcPrefix)
+	cf, err := compileFilter(opts.Filter)
 	if err != nil {
-		return MigrationPlan{}, err
-	}
-	dstClean, err := normalizeDirPrefix(dstPrefix)
-	if err != nil {
-		return MigrationPlan{}, err
+		return nil, err
 	}
 
-	srcMap, err := listAll(ctx, src.Store, srcClean)
+	candidates, srcClean, dstClean, dstMap, err := collectCandidates(ctx, src, dst, srcPrefix, dstPrefix, opts.Filter, cf)
 	if err != nil {
-		return MigrationPlan{}, err
+		return nil, err
 	}
-	dstMap, err := listAll(ctx, dst.Store, dstClean)
-	if err != nil {
-		return MigrationPlan{}, err
-	}
-
-	srcKeys := make([]string, 0, len(srcMap))
-	for k := range srcMap {
-		srcKeys = append(srcKeys, k)
-	}
-	sort.Strings(srcKeys)
 
 	plan := MigrationPlan{
 		Strategy:           strat.Name(),
 		RelaysThroughLocal: strat.RelaysThroughLocal(),
-		Items:              make([]Event, 0, len(srcKeys)),
+		Items:              make([]Event, 0, len(candidates)),
 	}
+	srcObjects := make(map[string]ossfs.ObjectInfo, len(candidates))
+	toTransfer := make([]TransferItem, 0, len(candidates))
 
-	for _, srcKey := range srcKeys {
-		obj := srcMap[srcKey]
-		rel := strings.TrimPrefix(srcKey, srcClean)
-		dstKey := dstClean + rel
+	for _, cand := range candidates {
+		srcObj := cand.Src
+		dstKey := cand.DstKey
+		srcObjects[srcObj.Key] = srcObj
 
 		if !opts.Force {
 			if existing, ok := dstMap[dstKey]; ok {
-				if same, reason := objectsMatch(obj, existing); same {
-					ev := Event{
+				same, reason := objectsMatch(srcObj, existing)
+				if !same && reason == ossfs.ReasonMetadataInconclusive && srcObj.Size == existing.Size {
+					// List 응답에 사용자 메타데이터(oss-sha256)가 없는 백엔드를 위해 지연 Stat으로 한 번 더 확인한다.
+					if sFull, sErr := src.Store.Stat(ctx, srcObj.Key); sErr == nil {
+						srcObj = sFull
+						srcObjects[srcObj.Key] = srcObj
+					}
+					if dFull, dErr := dst.Store.Stat(ctx, dstKey); dErr == nil {
+						existing = dFull
+					}
+					same, reason = objectsMatch(srcObj, existing)
+				}
+				if same {
+					plan.Items = append(plan.Items, Event{
 						Action:   "skip",
-						SrcKey:   srcKey,
+						SrcKey:   srcObj.Key,
 						DstKey:   dstKey,
-						Size:     obj.Size,
+						Size:     srcObj.Size,
 						Strategy: strat.Name(),
 						Reason:   reason,
 						DryRun:   true,
-					}
-					plan.Items = append(plan.Items, ev)
+					})
 					plan.ToSkip++
-					plan.BytesSaved += obj.Size
+					plan.BytesSaved += srcObj.Size
 					continue
 				}
 			}
@@ -345,57 +316,98 @@ func (e *Engine) Plan(ctx context.Context, src, dst Endpoint, srcPrefix, dstPref
 		} else if _, ok := dstMap[dstKey]; ok {
 			reason = ossfs.ReasonETagMismatch
 		}
-		ev := Event{
+		plan.Items = append(plan.Items, Event{
 			Action:   "migrate",
-			SrcKey:   srcKey,
+			SrcKey:   srcObj.Key,
 			DstKey:   dstKey,
-			Size:     obj.Size,
+			Size:     srcObj.Size,
 			Strategy: strat.Name(),
 			Reason:   reason,
 			DryRun:   true,
-		}
-		plan.Items = append(plan.Items, ev)
+		})
 		plan.ToTransfer++
-		plan.BytesToTransfer += obj.Size
+		plan.BytesToTransfer += srcObj.Size
+		toTransfer = append(toTransfer, TransferItem{Src: srcObj, DstKey: dstKey})
 	}
 
-	return plan, nil
+	var batchProvider ManagedBatchProvider
+	if strat.Name() == "managed" {
+		if bp, ok := FindManagedBatchProvider(src, dst); ok {
+			batchProvider = bp
+			_, filterOK := checkBatchFilterSupport(bp.Capabilities(), opts.Filter, plan.ToSkip > 0)
+			if !filterOK {
+				if isAuto {
+					strat = pickFallbackStrategy(src, dst)
+					batchProvider = nil
+					plan.FallbackReason = ossfs.ReasonManagedFilterUnsupported
+				} else {
+					return nil, fmt.Errorf("%w: managed provider %q does not support the requested partial filter", ossfs.ErrNotSupported, bp.Name())
+				}
+			} else if isAuto && !opts.DisableManagedThreshold &&
+				plan.ToTransfer > 0 &&
+				plan.ToTransfer < opts.ManagedMinObjects &&
+				plan.BytesToTransfer < opts.ManagedMinBytes {
+				strat = pickFallbackStrategy(src, dst)
+				batchProvider = nil
+				plan.FallbackReason = ossfs.ReasonBelowManagedThreshold
+			}
+		}
+	}
+
+	plan.Strategy = strat.Name()
+	plan.RelaysThroughLocal = strat.RelaysThroughLocal()
+	for i := range plan.Items {
+		plan.Items[i].Strategy = strat.Name()
+	}
+
+	return &planData{
+		plan:           plan,
+		strat:          strat,
+		batchProvider:  batchProvider,
+		srcPrefixClean: srcClean,
+		dstPrefixClean: dstClean,
+		srcObjects:     srcObjects,
+		toTransfer:     toTransfer,
+	}, nil
 }
 
-// Run은 마이그레이션 계획에 따라 병렬 워커로 객체를 이전한다.
+func pickFallbackStrategy(src, dst Endpoint) Strategy {
+	urlStrat := URLPullStrategy{}
+	if urlStrat.CanHandle(src, dst) {
+		return urlStrat
+	}
+	return StreamingWorkerStrategy{}
+}
+
+// Run은 마이그레이션 계획에 따라 배치 프로바이더 또는 병렬 워커로 객체를 이전한다.
 // 중단 후 재실행하면 이미 일치하는 객체는 건너뛴다.
 func (e *Engine) Run(ctx context.Context, src, dst Endpoint, srcPrefix, dstPrefix string, opts Options) (MigrationReport, error) {
 	opts.normalize()
-	strat, err := e.SelectStrategy(src, dst, opts.StrategyName)
+	pd, err := e.buildPlan(ctx, src, dst, srcPrefix, dstPrefix, opts)
 	if err != nil {
 		return MigrationReport{}, err
 	}
+	plan := pd.plan
 
 	if opts.Logger != nil {
-		opts.Logger.Info("migration started",
-			zap.String("strategy", strat.Name()),
-			zap.Bool("relays_through_local", strat.RelaysThroughLocal()),
+		fields := []zap.Field{
+			zap.String("strategy", plan.Strategy),
+			zap.Bool("relays_through_local", plan.RelaysThroughLocal),
 			zap.String("src", src.Name),
 			zap.String("dst", dst.Name),
 			zap.Bool("dry_run", opts.DryRun),
-		)
-	}
-
-	plan, err := e.Plan(ctx, src, dst, srcPrefix, dstPrefix, opts)
-	if err != nil {
-		return MigrationReport{}, err
+		}
+		if plan.FallbackReason != "" {
+			fields = append(fields, zap.String("fallback_reason", plan.FallbackReason))
+		}
+		opts.Logger.Info("migration started", fields...)
 	}
 
 	report := MigrationReport{
 		Strategy:           plan.Strategy,
 		RelaysThroughLocal: plan.RelaysThroughLocal,
+		FallbackReason:     plan.FallbackReason,
 		Events:             make([]Event, 0, len(plan.Items)),
-	}
-
-	srcClean, _ := normalizeDirPrefix(srcPrefix)
-	srcMap, err := listAll(ctx, src.Store, srcClean)
-	if err != nil {
-		return report, err
 	}
 
 	toRun := make([]Event, 0, plan.ToTransfer)
@@ -426,6 +438,12 @@ func (e *Engine) Run(ctx context.Context, src, dst Endpoint, srcPrefix, dstPrefi
 		return report, nil
 	}
 
+	// 배치형 매니지드 프로바이더 경로
+	if pd.batchProvider != nil {
+		return e.runBatch(ctx, src, dst, pd, toRun, report, opts)
+	}
+
+	// 객체 단위 병렬 워커 경로 (server-side, url-pull, 레거시 managed, stream)
 	workers := opts.Concurrency
 	if workers > len(toRun) {
 		workers = len(toRun)
@@ -453,8 +471,8 @@ func (e *Engine) Run(ctx context.Context, src, dst Endpoint, srcPrefix, dstPrefi
 					ev.Action = "error"
 					ev.Err = ctx.Err()
 				} else {
-					obj := srcMap[item.SrcKey]
-					if mErr := strat.MigrateObject(ctx, src, dst, obj, item.DstKey, opts); mErr != nil {
+					obj := pd.srcObjects[item.SrcKey]
+					if mErr := pd.strat.MigrateObject(ctx, src, dst, obj, item.DstKey, opts); mErr != nil {
 						ev.Action = "error"
 						ev.Err = mErr
 					} else {
@@ -482,21 +500,241 @@ func (e *Engine) Run(ctx context.Context, src, dst Endpoint, srcPrefix, dstPrefi
 	}
 	wg.Wait()
 
-	if opts.Logger != nil {
-		opts.Logger.Info("migration finished",
-			zap.String("strategy", report.Strategy),
-			zap.Int("migrated", report.Migrated),
-			zap.Int("skipped", report.Skipped),
-			zap.Int("failed", report.Failed),
-			zap.Int64("bytes_transferred", report.BytesTransferred),
-			zap.Int64("bytes_saved", report.BytesSaved),
-		)
+	logMigrationFinished(opts.Logger, report)
+	return report, firstErr
+}
+
+func (e *Engine) runBatch(
+	ctx context.Context,
+	src, dst Endpoint,
+	pd *planData,
+	toRun []Event,
+	report MigrationReport,
+	opts Options,
+) (MigrationReport, error) {
+	caps := pd.batchProvider.Capabilities()
+	needsManifest, _ := checkBatchFilterSupport(caps, opts.Filter, report.Skipped > 0)
+
+	manifestLoc := caps.ManifestLocation
+	if manifestLoc == "" {
+		manifestLoc = "dst"
 	}
 
-	if firstErr != nil && !errors.Is(firstErr, context.Canceled) {
-		return report, firstErr
+	req := ManagedBatchRequest{
+		Src:              src,
+		Dst:              dst,
+		SrcPrefix:        pd.srcPrefixClean,
+		DstPrefix:        pd.dstPrefixClean,
+		Items:            pd.toTransfer,
+		Filter:           opts.Filter,
+		ManifestLocation: manifestLoc,
 	}
-	return report, firstErr
+
+	if needsManifest {
+		manifestStore := dst.Store
+		if manifestLoc == "src" {
+			manifestStore = src.Store
+		}
+		key, cleanup, err := uploadTempManifest(ctx, manifestStore, pd.srcPrefixClean, pd.toTransfer)
+		if err != nil {
+			for _, item := range toRun {
+				ev := item
+				ev.DryRun = false
+				ev.Action = "error"
+				ev.Err = err
+				report.Events = append(report.Events, ev)
+				report.Failed++
+				if opts.OnEvent != nil {
+					opts.OnEvent(ev)
+				}
+			}
+			return report, err
+		}
+		// 작업이 성공·실패·취소로 끝나더라도 임시 CSV 매니페스트는 반드시 삭제한다.
+		defer cleanup()
+		req.ManifestKey = key
+	}
+
+	batchErr := pd.batchProvider.RunBatch(ctx, req, opts)
+	for _, item := range toRun {
+		ev := item
+		ev.DryRun = false
+		if batchErr != nil {
+			ev.Action = "error"
+			ev.Err = batchErr
+			report.Failed++
+		} else {
+			ev.Action = "migrate"
+			report.Migrated++
+			report.BytesTransferred += ev.Size
+		}
+		report.Events = append(report.Events, ev)
+		if opts.OnEvent != nil {
+			opts.OnEvent(ev)
+		}
+	}
+
+	logMigrationFinished(opts.Logger, report)
+	return report, batchErr
+}
+
+func logMigrationFinished(logger *zap.Logger, report MigrationReport) {
+	if logger == nil {
+		return
+	}
+	logger.Info("migration finished",
+		zap.String("strategy", report.Strategy),
+		zap.Int("migrated", report.Migrated),
+		zap.Int("skipped", report.Skipped),
+		zap.Int("failed", report.Failed),
+		zap.Int64("bytes_transferred", report.BytesTransferred),
+		zap.Int64("bytes_saved", report.BytesSaved),
+	)
+}
+
+func collectCandidates(
+	ctx context.Context,
+	src, dst Endpoint,
+	srcPrefix, dstPrefix string,
+	filter FilterOptions,
+	cf *compiledFilter,
+) ([]TransferItem, string, string, map[string]ossfs.ObjectInfo, error) {
+	// 1. 명시적 키 목록이 지정된 경우 버킷 전체 순회를 피하고 Stat으로만 조회한다.
+	if filter.HasKeys() {
+		srcClean, err := normalizeDirPrefix(srcPrefix)
+		if err != nil {
+			return nil, "", "", nil, err
+		}
+		dstClean, err := normalizeDirPrefix(dstPrefix)
+		if err != nil {
+			return nil, "", "", nil, err
+		}
+		keys, err := normalizeKeys(filter.Keys, srcClean)
+		if err != nil {
+			return nil, "", "", nil, err
+		}
+		items := make([]TransferItem, 0, len(keys))
+		dstMap := make(map[string]ossfs.ObjectInfo, len(keys))
+		for _, srcKey := range keys {
+			rel := strings.TrimPrefix(srcKey, srcClean)
+			if !cf.Matches(rel) {
+				continue
+			}
+			obj, sErr := src.Store.Stat(ctx, srcKey)
+			if sErr != nil {
+				return nil, "", "", nil, sErr
+			}
+			dstKey := dstClean + rel
+			items = append(items, TransferItem{Src: obj, DstKey: dstKey})
+			if dObj, dErr := dst.Store.Stat(ctx, dstKey); dErr == nil {
+				dstMap[dstKey] = dObj
+			} else if !errors.Is(dErr, ossfs.ErrNotFound) {
+				return nil, "", "", nil, dErr
+			}
+		}
+		return items, srcClean, dstClean, dstMap, nil
+	}
+
+	// 2. srcPrefix가 '/'로 끝나지 않고 실제 단일 객체로 존재하면 단일 파일 이전으로 처리한다.
+	if srcPrefix != "" && srcPrefix != "/" && !strings.HasSuffix(srcPrefix, "/") {
+		cleanKey, err := ossfs.CleanKey(srcPrefix)
+		if err != nil {
+			return nil, "", "", nil, err
+		}
+		obj, sErr := src.Store.Stat(ctx, cleanKey)
+		if sErr == nil && !obj.IsDir {
+			base := path.Base(cleanKey)
+			dstKey, dErr := resolveSingleDstKey(dstPrefix, base)
+			if dErr != nil {
+				return nil, "", "", nil, dErr
+			}
+			dstMap := make(map[string]ossfs.ObjectInfo, 1)
+			if !cf.Matches(base) {
+				return nil, "", "", dstMap, nil
+			}
+			if dObj, statErr := dst.Store.Stat(ctx, dstKey); statErr == nil {
+				dstMap[dstKey] = dObj
+			} else if !errors.Is(statErr, ossfs.ErrNotFound) {
+				return nil, "", "", nil, statErr
+			}
+			return []TransferItem{{Src: obj, DstKey: dstKey}}, "", "", dstMap, nil
+		}
+		if sErr != nil && !errors.Is(sErr, ossfs.ErrNotFound) {
+			return nil, "", "", nil, sErr
+		}
+	}
+
+	// 3. 디렉터리 프리픽스 전체 조회 + Glob 필터링
+	srcClean, err := normalizeDirPrefix(srcPrefix)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+	dstClean, err := normalizeDirPrefix(dstPrefix)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+	srcMap, err := listAll(ctx, src.Store, srcClean)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+	dstMap, err := listAll(ctx, dst.Store, dstClean)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+
+	srcKeys := make([]string, 0, len(srcMap))
+	for k := range srcMap {
+		srcKeys = append(srcKeys, k)
+	}
+	sort.Strings(srcKeys)
+
+	items := make([]TransferItem, 0, len(srcKeys))
+	for _, srcKey := range srcKeys {
+		rel := strings.TrimPrefix(srcKey, srcClean)
+		if !cf.Matches(rel) {
+			continue
+		}
+		items = append(items, TransferItem{
+			Src:    srcMap[srcKey],
+			DstKey: dstClean + rel,
+		})
+	}
+	return items, srcClean, dstClean, dstMap, nil
+}
+
+func resolveSingleDstKey(dstPrefix, srcBase string) (string, error) {
+	if dstPrefix == "" || dstPrefix == "/" {
+		return srcBase, nil
+	}
+	if strings.HasSuffix(dstPrefix, "/") {
+		dstDir, err := normalizeDirPrefix(dstPrefix)
+		if err != nil {
+			return "", err
+		}
+		return dstDir + srcBase, nil
+	}
+	return ossfs.CleanKey(dstPrefix)
+}
+
+func normalizeKeys(rawKeys []string, srcClean string) ([]string, error) {
+	seen := make(map[string]struct{}, len(rawKeys))
+	out := make([]string, 0, len(rawKeys))
+	for _, raw := range rawKeys {
+		clean, err := ossfs.CleanKey(raw)
+		if err != nil {
+			return nil, err
+		}
+		if srcClean != "" && !strings.HasPrefix(clean, srcClean) {
+			clean = srcClean + clean
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func objectsMatch(src, dst ossfs.ObjectInfo) (bool, string) {

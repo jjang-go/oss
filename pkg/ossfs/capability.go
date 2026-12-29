@@ -2,6 +2,7 @@ package ossfs
 
 import (
 	"context"
+	"io"
 	"time"
 )
 
@@ -43,6 +44,40 @@ type Presigner interface {
 	PresignPut(ctx context.Context, key string, ttl time.Duration) (string, error)
 }
 
+// CompletedPart는 멀티파트 업로드에서 완료된 개별 파트의 번호와 정규화된 ETag를 나타낸다.
+type CompletedPart struct {
+	PartNumber int    `json:"partNumber"`
+	ETag       string `json:"etag"`
+}
+
+// MultipartInitOptions는 멀티파트 업로드 시작·완료 시 지정하는 객체 메타데이터다.
+type MultipartInitOptions struct {
+	ContentType    string
+	ChecksumSHA256 string
+	Metadata       map[string]string
+}
+
+// MultipartUploader는 파트 단위 병렬 업로드 세션을 제어하는 선택 기능이다.
+type MultipartUploader interface {
+	CreateMultipart(ctx context.Context, key string, opts MultipartInitOptions) (uploadID string, err error)
+	UploadPart(ctx context.Context, key, uploadID string, partNumber int, r io.Reader, size int64, contentMD5Hex string) (CompletedPart, error)
+	CompleteMultipart(ctx context.Context, key, uploadID string, parts []CompletedPart, opts MultipartInitOptions) (ObjectInfo, error)
+	AbortMultipart(ctx context.Context, key, uploadID string) error
+}
+
+// URLCopyOptions는 원격 URL 직접 복사(예: Azure Put Blob/Block From URL) 시 지정하는 메타데이터다.
+type URLCopyOptions struct {
+	ContentType    string
+	Size           int64
+	ChecksumSHA256 string
+	Metadata       map[string]string
+}
+
+// URLCopier는 스토리지 서버가 원격 URL에서 직접 데이터를 Pull하도록 요청하는 선택 기능이다.
+type URLCopier interface {
+	CopyFromURL(ctx context.Context, srcURL, dstKey string, opts URLCopyOptions) (ObjectInfo, error)
+}
+
 // AsCapability는 store 또는 Unwrap() 체인 내부의 Store 중 T 인터페이스를 구현한 대상을 찾는다.
 // 미들웨어(로깅, 재시도, 진행률 등)를 여러 겹 씌워도 드라이버의 선택 기능을 그대로 활용할 수 있다.
 func AsCapability[T any](store Store) (T, bool) {
@@ -78,4 +113,14 @@ func AsBatchDeleter(store Store) (BatchDeleter, bool) {
 // AsPresigner는 store 체인에서 Presigner 구현을 찾아 반환한다.
 func AsPresigner(store Store) (Presigner, bool) {
 	return AsCapability[Presigner](store)
+}
+
+// AsMultipartUploader는 store 체인에서 MultipartUploader 구현을 찾아 반환한다.
+func AsMultipartUploader(store Store) (MultipartUploader, bool) {
+	return AsCapability[MultipartUploader](store)
+}
+
+// AsURLCopier는 store 체인에서 URLCopier 구현을 찾아 반환한다.
+func AsURLCopier(store Store) (URLCopier, bool) {
+	return AsCapability[URLCopier](store)
 }
