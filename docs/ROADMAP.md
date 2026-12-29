@@ -26,6 +26,9 @@
 | **Phase 5** | 완료 | 마이그레이션 엔진 고도화 (목적지 Pull 우선·출발지 Push 차선, 부분 이전, `URLPull`, 병렬 Range 멀티파트) | `pkg/ossfs`(`MultipartUploader`·`URLCopier`), `internal/migrate`(라우팅·필터·매니페스트 수명주기·병렬 스트리밍), `cmd/oss` 마이그레이션 플래그 | [phase5-advanced-migration.md](./specs/phase5-advanced-migration.md) |
 | **Phase 6** | 완료 | Microsoft Azure Blob Storage 드라이버 및 `Put Blob/Block From URL` 무중계 연동 (단독 PR) | `pkg/ossfs/driver/azblob`, Azurite 통합 테스트 | [phase6-azure-blob.md](./specs/phase6-azure-blob.md) |
 | **Phase 7** | 완료 | Google Cloud Storage 드라이버 및 Storage Transfer Service 매니지드 Pull 어댑터 (단독 PR) | `pkg/ossfs/driver/gcs`, `internal/migrate/sts`, `fake-gcs-server` 통합 테스트 | [phase7-gcp-gcs.md](./specs/phase7-gcp-gcs.md) |
+| **Phase 8** | 완료 | `prefix`/`suffix`/`glob`/`keys` 공용 필터 및 `oss sync`·`oss migrate` 통합 (단독 PR) | `pkg/ossfs`(`Filter`, `CompiledFilter`), `sync`·`migrate` 서버사이드 List 최적화 및 `--delete` 범위 가드 | [phase8-unified-filter.md](./specs/phase8-unified-filter.md) |
+| **Phase 9** | 계획 | 대용량 단일 파일 바이트·파트 단위 이어받기 및 이어올리기 (단독 PR) | 다운로드 `.oss.part` Range Resume, 업로드 체크포인트(S3 `ListParts`·Azure `GetBlockList`·GCS 임시 파트) | [phase9-resumable-transfer.md](./specs/phase9-resumable-transfer.md) |
+| **Phase 10** | 계획 | 블록·파트 델타 업로드 (단독 PR) | `DeltaUploader` 선택 인터페이스 (Azure 블록 델타, S3 `UploadPartCopy`, GCS Append `Compose`) | [phase10-delta-upload.md](./specs/phase10-delta-upload.md) |
 
 ## 의존 순서
 
@@ -39,6 +42,9 @@ Phase 2~4 완료
    └── Phase 5 (마이그레이션 라우팅·부분 이전·병렬 스트리밍 고도화)
           └── Phase 6 (Azure Blob 드라이버 + URLCopier 단독 PR)
                  └── Phase 7 (GCP GCS 드라이버 + STS 어댑터 단독 PR)
+                        └── Phase 8 (prefix/suffix/glob/keys 공용 필터 단독 PR)
+                               └── Phase 9 (대용량 Resume 이어받기·이어올리기 단독 PR)
+                                      └── Phase 10 (블록·파트 델타 업로드 단독 PR)
 ```
 
 Phase 5가 `MultipartUploader`, `URLCopier`, 목적지 Pull 우선 배치 매니페스트 규약을 확정해야 Phase 6(Azure)과 Phase 7(GCP)이 코어 수정 없이 각자 단독 PR로 붙을 수 있다.

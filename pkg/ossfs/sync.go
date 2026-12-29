@@ -216,6 +216,8 @@ type SyncOptions struct {
 	DeleteExtra bool
 	// Force가 true면 비교를 생략하고 모든 파일을 다시 전송한다.
 	Force bool
+	// Filter는 prefix/suffix/glob/keys 기반 부분 동기화 조건이다.
+	Filter Filter
 	// OnEvent는 각 파일 처리 결과를 즉시 전달받는 선택 콜백이다.
 	OnEvent func(SyncEvent)
 }
@@ -479,9 +481,13 @@ func (s *Syncer) DownloadFile(ctx context.Context, remoteKey, localPath string, 
 	return SyncEvent{Action: "download", Key: key, Size: written, Reason: reason}, nil
 }
 
-// UploadDir은 로컬 디렉터리 전체를 원격 프리픽스로 증분 동기화한다.
+// UploadDir은 로컬 디렉터리 전체(또는 Filter 조건에 맞는 일부 파일)를 원격 프리픽스로 증분 동기화한다.
 func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, opts SyncOptions) (SyncReport, error) {
 	opts.normalize()
+	cf, err := opts.Filter.Compile()
+	if err != nil {
+		return SyncReport{}, err
+	}
 	prefix, err := CleanPrefix(remotePrefix)
 	if err != nil {
 		return SyncReport{}, err
@@ -490,52 +496,98 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 		prefix += "/"
 	}
 
-	remoteMap, err := s.listAll(ctx, prefix)
-	if err != nil {
-		return SyncReport{}, err
-	}
-
 	type uploadJob struct {
 		local LocalFileMeta
 		key   string
 	}
 	jobs := make([]uploadJob, 0)
 	expectedKeys := make(map[string]struct{})
+	remoteMap := make(map[string]ObjectInfo)
 
-	walkErr := filepath.WalkDir(localDir, func(p string, d fs.DirEntry, wErr error) error {
-		if wErr != nil {
-			return wErr
+	if opts.Filter.HasKeys() {
+		// 명시적 키 목록이 지정되면 전체 WalkDir/List 없이 지정된 파일만 Stat으로 조회한다.
+		keys, kErr := normalizeSyncKeys(opts.Filter.Keys)
+		if kErr != nil {
+			return SyncReport{}, kErr
 		}
-		if d.IsDir() {
-			return nil
+		for _, relSlash := range keys {
+			if !cf.Matches(relSlash) {
+				continue
+			}
+			fullPath := filepath.Join(localDir, filepath.FromSlash(relSlash))
+			fi, sErr := os.Stat(fullPath)
+			if sErr != nil {
+				return SyncReport{}, sErr
+			}
+			if fi.IsDir() {
+				continue
+			}
+			key := prefix + relSlash
+			expectedKeys[key] = struct{}{}
+			jobs = append(jobs, uploadJob{
+				local: LocalFileMeta{
+					Path:    fullPath,
+					RelKey:  relSlash,
+					Size:    fi.Size(),
+					ModTime: fi.ModTime(),
+				},
+				key: key,
+			})
+			if !opts.Force {
+				if rObj, rErr := s.store.Stat(ctx, key); rErr == nil {
+					remoteMap[key] = rObj
+				} else if !errors.Is(rErr, ErrNotFound) {
+					return SyncReport{}, rErr
+				}
+			}
 		}
-		rel, err := filepath.Rel(localDir, p)
+	} else {
+		remoteMap, err = s.listByPrefixes(ctx, cf.QueryPrefixes(prefix))
 		if err != nil {
-			return err
+			return SyncReport{}, err
 		}
-		relSlash := filepath.ToSlash(rel)
-		if strings.HasPrefix(path.Base(relSlash), ".oss-tmp-") {
+
+		walkErr := filepath.WalkDir(localDir, func(p string, d fs.DirEntry, wErr error) error {
+			if wErr != nil {
+				return wErr
+			}
+			rel, err := filepath.Rel(localDir, p)
+			if err != nil {
+				return err
+			}
+			relSlash := filepath.ToSlash(rel)
+			if d.IsDir() {
+				if relSlash != "." && cf.ShouldSkipDir(relSlash) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasPrefix(path.Base(relSlash), ".oss-tmp-") {
+				return nil
+			}
+			if !cf.Matches(relSlash) {
+				return nil
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			key := prefix + relSlash
+			expectedKeys[key] = struct{}{}
+			jobs = append(jobs, uploadJob{
+				local: LocalFileMeta{
+					Path:    p,
+					RelKey:  relSlash,
+					Size:    fi.Size(),
+					ModTime: fi.ModTime(),
+				},
+				key: key,
+			})
 			return nil
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return err
-		}
-		key := prefix + relSlash
-		expectedKeys[key] = struct{}{}
-		jobs = append(jobs, uploadJob{
-			local: LocalFileMeta{
-				Path:    p,
-				RelKey:  relSlash,
-				Size:    fi.Size(),
-				ModTime: fi.ModTime(),
-			},
-			key: key,
 		})
-		return nil
-	})
-	if walkErr != nil {
-		return SyncReport{}, walkErr
+		if walkErr != nil {
+			return SyncReport{}, walkErr
+		}
 	}
 
 	report := s.runWorkers(ctx, len(jobs), opts.Concurrency, opts.OnEvent, func(i int) SyncEvent {
@@ -590,9 +642,14 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 		return SyncEvent{Action: "upload", Key: job.key, Size: local.Size, Reason: reason}
 	})
 
-	if opts.DeleteExtra {
+	if opts.DeleteExtra && !opts.Filter.HasKeys() {
 		extras := make([]string, 0)
 		for k := range remoteMap {
+			rel := strings.TrimPrefix(k, prefix)
+			// 필터가 활성화된 경우 필터 범위 밖 원격 객체는 삭제하지 않는다.
+			if opts.Filter.HasPatterns() && !cf.Matches(rel) {
+				continue
+			}
 			if _, ok := expectedKeys[k]; !ok {
 				extras = append(extras, k)
 			}
@@ -658,9 +715,13 @@ func (s *Syncer) deleteRemoteExtras(ctx context.Context, extras []string, remote
 	}
 }
 
-// DownloadDir은 원격 프리픽스 아래 모든 객체를 로컬 디렉터리로 증분 동기화한다.
+// DownloadDir은 원격 프리픽스 아래 객체(또는 Filter 조건에 맞는 일부 객체)를 로컬 디렉터리로 증분 동기화한다.
 func (s *Syncer) DownloadDir(ctx context.Context, remotePrefix, localDir string, opts SyncOptions) (SyncReport, error) {
 	opts.normalize()
+	cf, err := opts.Filter.Compile()
+	if err != nil {
+		return SyncReport{}, err
+	}
 	prefix, err := CleanPrefix(remotePrefix)
 	if err != nil {
 		return SyncReport{}, err
@@ -669,14 +730,39 @@ func (s *Syncer) DownloadDir(ctx context.Context, remotePrefix, localDir string,
 		prefix += "/"
 	}
 
-	remoteMap, err := s.listAll(ctx, prefix)
-	if err != nil {
-		return SyncReport{}, err
-	}
-
-	keys := make([]string, 0, len(remoteMap))
-	for k := range remoteMap {
-		keys = append(keys, k)
+	keys := make([]string, 0)
+	if opts.Filter.HasKeys() {
+		normKeys, kErr := normalizeSyncKeys(opts.Filter.Keys)
+		if kErr != nil {
+			return SyncReport{}, kErr
+		}
+		for _, k := range normKeys {
+			rel := k
+			fullKey := k
+			if prefix != "" {
+				if strings.HasPrefix(k, prefix) {
+					rel = strings.TrimPrefix(k, prefix)
+				} else {
+					fullKey = prefix + k
+				}
+			}
+			if !cf.Matches(rel) {
+				continue
+			}
+			keys = append(keys, fullKey)
+		}
+	} else {
+		remoteMap, lErr := s.listByPrefixes(ctx, cf.QueryPrefixes(prefix))
+		if lErr != nil {
+			return SyncReport{}, lErr
+		}
+		for k := range remoteMap {
+			rel := strings.TrimPrefix(k, prefix)
+			if !cf.Matches(rel) {
+				continue
+			}
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 
@@ -700,13 +786,22 @@ func (s *Syncer) DownloadDir(ctx context.Context, remotePrefix, localDir string,
 		return ev
 	})
 
-	if opts.DeleteExtra {
+	if opts.DeleteExtra && !opts.Filter.HasKeys() {
 		extras := make([]string, 0)
 		_ = filepath.WalkDir(localDir, func(p string, d fs.DirEntry, wErr error) error {
 			if wErr != nil || d.IsDir() {
 				return nil
 			}
 			if strings.HasPrefix(d.Name(), ".oss-tmp-") {
+				return nil
+			}
+			rel, rErr := filepath.Rel(localDir, p)
+			if rErr != nil {
+				return nil
+			}
+			relSlash := filepath.ToSlash(rel)
+			// 필터가 활성화된 경우 필터 범위 밖 로컬 파일은 삭제하지 않는다.
+			if opts.Filter.HasPatterns() && !cf.Matches(relSlash) {
 				return nil
 			}
 			cleaned := filepath.Clean(p)
@@ -744,6 +839,38 @@ func (s *Syncer) DownloadDir(ctx context.Context, remotePrefix, localDir string,
 	}
 
 	return report, reportFirstError(report)
+}
+
+func (s *Syncer) listByPrefixes(ctx context.Context, prefixes []string) (map[string]ObjectInfo, error) {
+	result := make(map[string]ObjectInfo)
+	for _, p := range prefixes {
+		part, err := s.listAll(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		for k, obj := range part {
+			result[k] = obj
+		}
+	}
+	return result, nil
+}
+
+func normalizeSyncKeys(rawKeys []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(rawKeys))
+	out := make([]string, 0, len(rawKeys))
+	for _, raw := range rawKeys {
+		clean, err := CleanKey(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (s *Syncer) listAll(ctx context.Context, prefix string) (map[string]ObjectInfo, error) {

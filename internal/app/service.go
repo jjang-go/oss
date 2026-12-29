@@ -61,6 +61,10 @@ type MigrateRequest struct {
 	PartSizeMB      int64    `json:"partSizeMB"`
 	Include         []string `json:"include,omitempty"`
 	Exclude         []string `json:"exclude,omitempty"`
+	IncludePrefixes []string `json:"includePrefixes,omitempty"`
+	ExcludePrefixes []string `json:"excludePrefixes,omitempty"`
+	IncludeSuffixes []string `json:"includeSuffixes,omitempty"`
+	ExcludeSuffixes []string `json:"excludeSuffixes,omitempty"`
 	Keys            []string `json:"keys,omitempty"`
 }
 
@@ -332,9 +336,13 @@ func (s *Service) StartMigration(ctx context.Context, req MigrateRequest) (JobIn
 			Concurrency:     req.Concurrency,
 			PartConcurrency: req.PartConcurrency,
 			Filter: migrate.FilterOptions{
-				Include: req.Include,
-				Exclude: req.Exclude,
-				Keys:    req.Keys,
+				Include:         req.Include,
+				Exclude:         req.Exclude,
+				IncludePrefixes: req.IncludePrefixes,
+				ExcludePrefixes: req.ExcludePrefixes,
+				IncludeSuffixes: req.IncludeSuffixes,
+				ExcludeSuffixes: req.ExcludeSuffixes,
+				Keys:            req.Keys,
 			},
 			DryRun: req.DryRun,
 			Force:  req.Force,

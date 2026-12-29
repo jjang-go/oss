@@ -168,6 +168,60 @@ func TestCLIMigrateBetweenProfiles(t *testing.T) {
 	require.NoError(t, err)
 	_, err = dstMem.Stat(context.Background(), "bykey/batch/from-file.txt")
 	require.NoError(t, err)
+
+	// prefix/suffix 필터 플래그 검증 (migrate & sync)
+	for _, k := range []string{"ps/2026/good.parquet", "ps/2026/bad.tmp.parquet", "ps/2025/old.parquet"} {
+		_, err = srcMem.Put(context.Background(), k, bytes.NewReader([]byte("v-"+k)), ossfs.PutOptions{})
+		require.NoError(t, err)
+	}
+	out, err = run("migrate", "src:ps/", "dst:ps-out/", "--include-prefix", "2026/", "--include-suffix", ".parquet", "--exclude-suffix", ".tmp.parquet")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Migrated: 1 object")
+	_, err = dstMem.Stat(context.Background(), "ps-out/2026/good.parquet")
+	require.NoError(t, err)
+	_, err = dstMem.Stat(context.Background(), "ps-out/2026/bad.tmp.parquet")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
+	_, err = dstMem.Stat(context.Background(), "ps-out/2025/old.parquet")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
+}
+
+func TestCLISyncUnifiedFilterFlags(t *testing.T) {
+	mem := memory.New(0)
+	appCfg := &config.AppConfig{
+		DefaultProfile: "dev",
+		Profiles: map[string]config.ProfileConfig{
+			"dev": {Driver: "memory", Bucket: "b"},
+		},
+	}
+	run := func(args ...string) (string, error) {
+		var buf bytes.Buffer
+		root := cmd.NewRootCmd(&cmd.Options{
+			ConfigLoader: func(_ string) (*config.AppConfig, error) { return appCfg, nil },
+			StoreOpener:  func(_ context.Context, _ config.ProfileConfig) (ossfs.Store, error) { return mem, nil },
+		})
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		err := root.Execute()
+		return buf.String(), err
+	}
+
+	srcDir := t.TempDir()
+	for _, rel := range []string{"2026/keep.json", "2026/skip.tmp.json", "2025/ignore.json"} {
+		full := filepath.Join(srcDir, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(rel), 0o644))
+	}
+
+	out, err := run("sync", srcDir, "remote:filtered/", "--include-prefix", "2026/", "--include-suffix", ".json", "--exclude-suffix", ".tmp.json")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Uploaded: 1 file")
+	_, err = mem.Stat(context.Background(), "filtered/2026/keep.json")
+	require.NoError(t, err)
+	_, err = mem.Stat(context.Background(), "filtered/2026/skip.tmp.json")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
+	_, err = mem.Stat(context.Background(), "filtered/2025/ignore.json")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
 }
 
 func TestCLIAuthKeyringLifecycle(t *testing.T) {
