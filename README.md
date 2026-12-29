@@ -6,13 +6,14 @@
 
 ## 목적과 주요 기능
 
-현재 **Phase 1 ~ Phase 6** 범위가 구현되어 있다(Phase 7 GCP GCS는 단독 PR로 이어서 진행 예정).
+현재 **Phase 1 ~ Phase 7** 전체 범위가 구현되어 있다.
 
 - **독립 공용 패키지(`pkg/ossfs`)**: CLI·웹·GUI·로거 의존성이 없는 순수 Go 표준 라이브러리 패키지로 `Store`, `Logger`, 선택 기능(`ServerSideCopier`, `BatchDeleter`, `Presigner`) + `AsCapability`, Go 표준 `io/fs.FS` 어댑터(`AsIOFS`), 레지스트리, 미들웨어(`WithLogging`, `WithRetry`, `WithProgress`)를 제공한다.
 - **영문 로그(`uber-go/zap`) 및 다국어(i18n)**: 런타임 오류와 로그는 영어로 통일하며, 기본 표시 언어는 영어(`en`)다. `--lang ko`(또는 `OSS_LANG`, 설정 파일 `language`)로 한국어 전환이 가능하며, 새 언어는 `internal/i18n/locales/<lang>.json` 파일만 추가해 확장할 수 있다.
 - **CSP 네이티브 우선 인증 + 크로스플랫폼 키체인(`internal/secret`)**: AWS SSO·IAM Role 등 CSP 기본 인증 체인(`auth_mode: native`, `aws_profile`)을 우선 사용하고, S3 호환 스토리지는 환경 변수 참조(`*_env`)나 `zalando/go-keyring` 기반 OS 키체인(`macOS Keychain`, `Linux Secret Service`, `Windows Credential Manager`) 참조(`secret_ref: keyring://oss/<profile>`)로 평문 저장을 피한다.
 - **AWS S3 / S3 호환 드라이버(`driver/s3`)**: AWS SDK for Go v2 기반으로 `s3`와 `s3-compat`(MinIO, Cloudflare R2, Garage, RustFS 등)을 지원한다. `s3-compat`은 경로 스타일 주소 지정과 `RequestChecksumCalculationWhenRequired` 옵션을 기본 적용해 비호환 501 오류를 피한다.
 - **Microsoft Azure Blob Storage 드라이버(`driver/azblob`)**: Azure SDK for Go 기반으로 `azblob`을 지원한다. `DefaultAzureCredential`(`native`), Connection String, Account Key(OS 키체인/환경 변수 참조), SAS 토큰을 지원하며, `Put Blob/Block From URL` 기반 무중계 `url-pull`과 Block Blob 멀티파트 업로드를 제공한다.
+- **Google Cloud Storage 드라이버(`driver/gcs`) 및 STS Pull 어댑터(`internal/migrate/sts`)**: Google Cloud Go SDK 기반으로 `gcs`를 지원하며, ADC(`native`), 서비스 계정 JSON(`keyring`/`env`), `credentials_file` 인증, `CopierFrom` 서버사이드 복사, `ComposerFrom` 멀티파트 병합, V4 Signed URL을 제공한다. `OSS_GCP_PROJECT` 설정 시 Storage Transfer Service(`gcp-sts`) 기반 GCS 목적지 Pull 배치 이전을 자동 연동한다.
 - **최소 데이터 이동 동기화**: `AutoStrategy`(크기 → SHA-256 → 단일 파트 MD5 ETag → 멀티파트 ETag → 크기+수정 시각), `ETagStrategy`, `SizeModTimeStrategy`로 변경된 파일만 전송하고, 다운로드 시 임시 파일 검증 후 원자적 교체로 손상을 방지한다.
 - **무중계 우선 마이그레이션(`internal/migrate`)**: 동일 CSP `ServerSideCopy` → 원격 URL 직접 Pull(`URLPull`) → `ManagedTransferProvider`/`ManagedBatchProvider`(목적지 Pull 우선, 출발지 Push 차선, 소량 전송 임계치 자동 전환, 임시 매니페스트 CSV 자동 정리) → 디스크 무사용 `io.Pipe` 및 대용량 병렬 Range 멀티파트 `StreamingWorker` 순으로 전략을 선택한다. 단일 객체 키, `--include`/`--exclude` Glob 패턴, `--key`/`--keys-file` 명시적 키 목록 기반 부분 이전과 체크섬 이어받기, 사전 계획(`--dry-run`)을 지원한다.
 - **Bubbletea TUI(`internal/tui`)**: `oss tui`로 키보드 탐색, 필터링, 프로파일 전환(`p`), 안전한 삭제 확인(`d`), 런타임 언어 전환(`L`: `en` ↔ `ko`)을 지원한다.
@@ -83,6 +84,17 @@ profiles:
     auth_mode: keyring
     access_key: <STORAGE_ACCOUNT_NAME>
     secret_ref: keyring://oss/azure-key
+  gcs-prod:
+    driver: gcs
+    bucket: my-gcs-bucket
+    gcp_project: my-gcp-project
+    auth_mode: native
+  gcs-sa:
+    driver: gcs
+    bucket: my-gcs-bucket
+    gcp_project: my-gcp-project
+    auth_mode: keyring
+    secret_ref: keyring://oss/gcs-sa
 ```
 
 OS 키체인에 비밀키를 저장하고 검증하는 예시(macOS/Linux/Windows 공통):

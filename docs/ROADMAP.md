@@ -25,7 +25,7 @@
 | **Phase 4** | 완료 | OS 파일 탐색기 마운트 | `internal/mount`, `cmd/oss-mount`(macOS·Linux·Windows WebDAV 브리지, 캐시·쓰기 버퍼·ETag 충돌 감지) | [phase4-mount.md](./specs/phase4-mount.md) |
 | **Phase 5** | 완료 | 마이그레이션 엔진 고도화 (목적지 Pull 우선·출발지 Push 차선, 부분 이전, `URLPull`, 병렬 Range 멀티파트) | `pkg/ossfs`(`MultipartUploader`·`URLCopier`), `internal/migrate`(라우팅·필터·매니페스트 수명주기·병렬 스트리밍), `cmd/oss` 마이그레이션 플래그 | [phase5-advanced-migration.md](./specs/phase5-advanced-migration.md) |
 | **Phase 6** | 완료 | Microsoft Azure Blob Storage 드라이버 및 `Put Blob/Block From URL` 무중계 연동 (단독 PR) | `pkg/ossfs/driver/azblob`, Azurite 통합 테스트 | [phase6-azure-blob.md](./specs/phase6-azure-blob.md) |
-| **Phase 7** | 계획 | Google Cloud Storage 드라이버 및 Storage Transfer Service 매니지드 Pull 어댑터 (단독 PR) | `pkg/ossfs/driver/gcs`, GCP STS 어댑터, `fake-gcs-server` 통합 테스트 | [phase7-gcp-gcs.md](./specs/phase7-gcp-gcs.md) |
+| **Phase 7** | 완료 | Google Cloud Storage 드라이버 및 Storage Transfer Service 매니지드 Pull 어댑터 (단독 PR) | `pkg/ossfs/driver/gcs`, `internal/migrate/sts`, `fake-gcs-server` 통합 테스트 | [phase7-gcp-gcs.md](./specs/phase7-gcp-gcs.md) |
 
 ## 의존 순서
 
@@ -45,12 +45,12 @@ Phase 5가 `MultipartUploader`, `URLCopier`, 목적지 Pull 우선 배치 매니
 
 ## 디렉터리 구조
 
-- `pkg/ossfs/`: 외부 재사용 가능한 Object Storage 공용 패키지 및 드라이버(`driver/memory`, `driver/s3`, `driver/azblob`; 향후 `driver/gcs`)
+- `pkg/ossfs/`: 외부 재사용 가능한 Object Storage 공용 패키지 및 드라이버(`driver/memory`, `driver/s3`, `driver/azblob`, `driver/gcs`)
 - `internal/config/`: Viper 기반 프로파일·환경 변수 설정 로더
 - `internal/secret/`: OS 키체인(`zalando/go-keyring`) 기반 크로스플랫폼 비밀값 저장소
 - `internal/logging/`: `uber-go/zap` 기반 영문 구조화 로거
 - `internal/i18n/`: `go-i18n/v2` 기반 다국어 메시지 카탈로그(`en`, `ko`)
-- `internal/migrate/`: 무중계 우선 라우팅·부분 이전·병렬 멀티파트 스트리밍 마이그레이션 엔진
+- `internal/migrate/`: 무중계 우선 라우팅·부분 이전·병렬 멀티파트 스트리밍 마이그레이션 엔진 및 어댑터(`internal/migrate/sts`)
 - `internal/tui/`: Bubbletea 기반 대화형 탐색기
 - `internal/app/`: Echo v5 서버와 Wails 데스크톱 앱이 공유하는 애플리케이션 서비스 계층
 - `internal/server/`: Echo v5 REST API 및 SSE 서버

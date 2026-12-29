@@ -214,10 +214,14 @@ func (URLPullStrategy) Name() string             { return "url-pull" }
 func (URLPullStrategy) RelaysThroughLocal() bool { return false }
 
 func (URLPullStrategy) CanHandle(src, dst Endpoint) bool {
-	if _, ok := ossfs.AsPresigner(src.Store); !ok {
+	presigner, ok := ossfs.AsPresigner(src.Store)
+	if !ok {
 		return false
 	}
-	_, ok := ossfs.AsURLCopier(dst.Store)
+	if checker, ok := presigner.(interface{ CanPresign() bool }); ok && !checker.CanPresign() {
+		return false
+	}
+	_, ok = ossfs.AsURLCopier(dst.Store)
 	return ok
 }
 

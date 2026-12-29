@@ -24,6 +24,10 @@ AWS SDK for Go v2 기반 `s3` 및 `s3-compat` 드라이버다. `s3-compat`은 �
 
 Azure SDK for Go(`sdk/storage/azblob`, `sdk/azidentity`) 기반 `azblob` 드라이버다. Connection String, SAS 토큰, SharedKey(`static`/`env`/`keyring`), `DefaultAzureCredential`(`native`) 인증을 지원하며 `MultipartUploader`(Block Blob), `Presigner`(SAS), `URLCopier`(`Put Blob/Block From URL` 무중계 Pull), `ServerSideCopier`, `BatchDeleter`를 구현한다. 메타데이터 키 제약(`oss-sha256` ↔ `oss_sha256`)을 자동 변환한다. 핵심 이름: `Store`, `New`, `NewWithServiceClient`, `Options`, `DefaultURLCopyThreshold`.
 
+### `pkg/ossfs/driver/gcs`
+
+Google Cloud Go SDK(`cloud.google.com/go/storage`) 기반 `gcs` 드라이버다. ADC(`native`), 서비스 계정/사용자 인증 JSON(`static`/`env`/`keyring`), 자격 증명 파일(`credentials_file`)을 지원하며 `ServerSideCopier`(`CopierFrom`), `MultipartUploader`(`ComposerFrom` 기반, 32개 초과 시 다단계 병합 및 임시 컴포넌트 정리), `Presigner`(V4 Signed URL), `BatchDeleter`를 구현한다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
+
 ### `internal/config`
 
 Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일, 인증 참조(`auth_mode`, `aws_profile`, `*_env`, `secret_ref`), 기본 표시 언어(`Language`)를 관리한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `Masked`, `ResolveSecrets`, `ToDriverConfig`, `ResolveProfile`.
@@ -43,6 +47,10 @@ Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.ya
 ### `internal/migrate`
 
 로컬 중계를 최소화하는 전략 기반 마이그레이션 엔진이다(`ServerSideCopy` → `URLPull` → `ManagedTransfer` 목적지 Pull 우선·출발지 Push 차선 → `StreamingWorker` 파이프/병렬 Range 멀티파트). 부분 이전(단일 키, Glob `Include`/`Exclude`, 명시적 `Keys`), 임시 CSV 매니페스트 수명주기, 소량 전송 임계치 자동 전환을 지원한다. 핵심 이름: `Engine`, `Endpoint`, `Options`, `Strategy`, `URLPullStrategy`, `TransferDirection`, `DirectionPull`, `DirectionPush`, `ManagedCapabilities`, `ManagedBatchProvider`, `ManagedBatchRequest`, `ManagedTransferProvider`, `RegisterManagedProvider`, `RegisterManagedBatchProvider`, `FindManagedBatchProvider`, `FilterOptions`, `ParseKeysReader`, `LoadKeysFile`, `MigrationPlan`, `MigrationReport`.
+
+### `internal/migrate/sts`
+
+Google Cloud Storage Transfer Service(STS)를 `ManagedBatchProvider`(`DirectionPull`, GCS 목적지 전용)로 연결하는 어댑터다. `CreateTransferJob` → `RunTransferJob` → LRO 대기와 임시 CSV 매니페스트 연동, 로컬 에뮬레이터 루프백 보호를 지원한다. 핵심 이름: `Provider`, `Config`, `ClientFactory`, `NewProvider`.
 
 ### `internal/tui`
 

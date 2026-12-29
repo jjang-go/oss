@@ -32,6 +32,16 @@ services:
     volumes:
       - azurite-data:/data
 
+  fake-gcs:
+    image: fsouza/fake-gcs-server:latest
+    command:
+      - "-scheme=http"
+      - "-port=4443"
+      - "-external-url=http://127.0.0.1:19300"
+      - "-backend=memory"
+    ports:
+      - "19300:4443"
+
 volumes:
   minio-data:
   rustfs-data:
