@@ -30,6 +30,7 @@ const (
 	deleteConcurrency    = 8
 	uploadChunkAlign     = 256 * 1024 // GCS resumable upload 청크 정렬 단위(256 KiB)
 	tempMultipartPrefix  = ".oss-tmp/multipart/"
+	tempDeltaPrefix      = ".oss-tmp/delta/"
 )
 
 type pendingUpload struct {
@@ -322,6 +323,97 @@ func (s *Store) Close() error {
 		return s.client.Close()
 	}
 	return nil
+}
+
+// PutDelta는 기존 GCS 객체 앞부분이 동일하고 끝에 데이터가 추가된 경우에만
+// 꼬리 바이트를 임시 객체로 업로드한 뒤 Compose로 병합한다(DeltaUploader 구현).
+// 중간 구간 수정이나 신규 객체는 일반 Put으로 안전하게 폴백한다.
+func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size int64, opts ossfs.DeltaUploadOptions) (ossfs.DeltaUploadResult, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+
+	var remote *ossfs.ObjectInfo
+	if opts.RemoteInfo != nil {
+		remote = opts.RemoteInfo
+	} else if st, sErr := s.Stat(ctx, clean); sErr == nil {
+		remote = &st
+	}
+
+	if remote != nil && remote.Size > 0 && size > remote.Size && remote.Checksums.SHA256 != "" {
+		prefixSHA, fullSHA, hErr := ossfs.ComputePrefixAndFullSHA256(r, remote.Size, size)
+		if hErr != nil {
+			return ossfs.DeltaUploadResult{}, hErr
+		}
+		if strings.EqualFold(prefixSHA, remote.Checksums.SHA256) {
+			tailSize := size - remote.Size
+			var rnd [6]byte
+			_, _ = rand.Read(rnd[:])
+			tailKey := fmt.Sprintf("%s%s/tail", tempDeltaPrefix, hex.EncodeToString(rnd[:]))
+
+			if _, err := r.Seek(remote.Size, io.SeekStart); err != nil {
+				return ossfs.DeltaUploadResult{}, err
+			}
+			tailWriter := s.bucket.Object(tailKey).NewWriter(ctx)
+			md5Hash := md5.New()
+			sr := io.LimitReader(r, tailSize)
+			if _, err := io.Copy(tailWriter, io.TeeReader(sr, md5Hash)); err != nil {
+				_ = tailWriter.Close()
+				_ = s.bucket.Object(tailKey).Delete(context.WithoutCancel(ctx))
+				return ossfs.DeltaUploadResult{}, mapGCSError(err, tailKey)
+			}
+			if err := tailWriter.Close(); err != nil {
+				_ = s.bucket.Object(tailKey).Delete(context.WithoutCancel(ctx))
+				return ossfs.DeltaUploadResult{}, mapGCSError(err, tailKey)
+			}
+			defer func() {
+				cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				_ = s.bucket.Object(tailKey).Delete(cleanCtx)
+			}()
+
+			sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
+			composer := s.bucket.Object(clean).ComposerFrom(s.bucket.Object(clean), s.bucket.Object(tailKey))
+			applyGCSComposerSystemHeaders(composer, sys)
+			composer.Metadata = toGCSMetadata(opts.Metadata, fullSHA)
+			attrs, err := composer.Run(ctx)
+			if err != nil {
+				return ossfs.DeltaUploadResult{}, mapGCSError(err, clean)
+			}
+			info := attrsToInfo(attrs)
+			if info.Checksums.SHA256 == "" {
+				info.Checksums.SHA256 = fullSHA
+			}
+			return ossfs.DeltaUploadResult{
+				Object:           info,
+				BytesTransferred: tailSize,
+				BytesReused:      remote.Size,
+				UsedDelta:        true,
+			}, nil
+		}
+	}
+
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+	info, err := s.Put(ctx, clean, r, ossfs.PutOptions{
+		ContentType:    opts.ContentType,
+		System:         opts.System,
+		ContentLength:  size,
+		ChecksumSHA256: opts.ChecksumSHA256,
+		Metadata:       opts.Metadata,
+		PartSize:       opts.PartSize,
+	})
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+	return ossfs.DeltaUploadResult{
+		Object:           info,
+		BytesTransferred: size,
+		BytesReused:      0,
+		UsedDelta:        false,
+	}, nil
 }
 
 // Copy는 GCS 서버 내부에서 객체를 복사한다(ServerSideCopier 구현).

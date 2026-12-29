@@ -199,6 +199,10 @@ func (s *Store) Get(ctx context.Context, key string, opts ossfs.GetOptions) (io.
 // Put은 데이터 크기가 partSize 이하이면 단일 PutObject(Content-MD5 포함)로,
 // 초과하면 파트별 Content-MD5가 포함된 멀티파트 업로드로 전송한다.
 func (s *Store) Put(ctx context.Context, key string, r io.Reader, opts ossfs.PutOptions) (ossfs.ObjectInfo, error) {
+	return s.putWithExtraInternal(ctx, key, r, opts, nil)
+}
+
+func (s *Store) putWithExtraInternal(ctx context.Context, key string, r io.Reader, opts ossfs.PutOptions, extraInternal map[string]string) (ossfs.ObjectInfo, error) {
 	clean, err := ossfs.CleanKey(key)
 	if err != nil {
 		return ossfs.ObjectInfo{}, err
@@ -213,6 +217,15 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, opts ossfs.Put
 	}
 
 	meta := toS3WireMetadata(opts.Metadata, opts.ChecksumSHA256)
+	for k, v := range extraInternal {
+		if v == "" {
+			continue
+		}
+		if meta == nil {
+			meta = make(map[string]string, len(extraInternal))
+		}
+		meta[k] = v
+	}
 
 	// 길이를 미리 알고 있고 partSize 이하이면 바로 단일 업로드를 수행한다.
 	if opts.ContentLength > 0 && opts.ContentLength <= partSize {
@@ -895,6 +908,218 @@ func (s *Store) ListMultipartUploads(ctx context.Context, prefix string) ([]ossf
 
 // Close는 AWS SDK HTTP 클라이언트가 별도 정리를 요구하지 않으므로 nil을 반환한다.
 func (s *Store) Close() error { return nil }
+
+// PutDelta는 S3 UploadPartCopy를 사용해 5 MiB 이상 일치 파트를 서버 내부에서 재사용하고
+// 바뀐 파트만 업로드한다(DeltaUploader 구현). 조건 미충족 시 청크 인덱스를 기록하며 일반 업로드로 폴백한다.
+func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size int64, opts ossfs.DeltaUploadOptions) (ossfs.DeltaUploadResult, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+	partSize := opts.PartSize
+	if partSize <= 0 {
+		partSize = s.partSize
+	}
+	if partSize < ossfs.MinPartSize {
+		partSize = ossfs.MinPartSize
+	}
+
+	fullSHA, fullMD5, localChunks, err := ossfs.ComputeReadSeekerChunks(r, size, partSize)
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+	newIndex := ossfs.EncodeChunkIndex(partSize, localChunks)
+	var extraInternal map[string]string
+	if newIndex != "" {
+		extraInternal = map[string]string{ossfs.MetaKeyChunkIndex: newIndex}
+	}
+
+	// 원격 청크 해시 인덱스를 HeadObject로 조회한다.
+	var (
+		remotePartSize int64
+		remoteChunks   []ossfs.ChunkHash
+		hasRemoteIndex bool
+	)
+	if head, hErr := s.client.HeadObject(ctx, &awss3.HeadObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(clean),
+	}); hErr == nil {
+		if rawIdx, ok := head.Metadata[ossfs.MetaKeyChunkIndex]; ok {
+			remotePartSize, remoteChunks, hasRemoteIndex = ossfs.DecodeChunkIndex(rawIdx)
+		}
+	}
+
+	canDelta := hasRemoteIndex && remotePartSize == partSize && len(localChunks) > 1
+	reuseMask := make([]bool, len(localChunks))
+	var reuseCount int
+	if canDelta {
+		for i, lc := range localChunks {
+			if i >= len(remoteChunks) {
+				break
+			}
+			rc := remoteChunks[i]
+			// 마지막 파트를 제외한 모든 파트는 S3 최소 파트 크기(5 MiB) 이상이어야 한다.
+			if i < len(localChunks)-1 && lc.Size < ossfs.MinPartSize {
+				canDelta = false
+				break
+			}
+			if lc.Size == rc.Size && lc.SHA256 == rc.SHA256 {
+				reuseMask[i] = true
+				reuseCount++
+			}
+		}
+	}
+
+	if !canDelta || reuseCount == 0 {
+		if _, err := r.Seek(0, io.SeekStart); err != nil {
+			return ossfs.DeltaUploadResult{}, err
+		}
+		putOpts := ossfs.PutOptions{
+			ContentType:    opts.ContentType,
+			System:         opts.System,
+			ContentLength:  size,
+			ChecksumSHA256: fullSHA,
+			Metadata:       opts.Metadata,
+			PartSize:       partSize,
+		}
+		if len(localChunks) == 1 {
+			putOpts.ContentMD5 = fullMD5
+		}
+		info, err := s.putWithExtraInternal(ctx, clean, r, putOpts, extraInternal)
+		if err != nil {
+			return ossfs.DeltaUploadResult{}, err
+		}
+		return ossfs.DeltaUploadResult{
+			Object:           info,
+			BytesTransferred: size,
+			BytesReused:      0,
+			UsedDelta:        false,
+		}, nil
+	}
+
+	// UploadPartCopy + UploadPart 혼합 멀티파트 델타 업로드
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
+	wireMeta := toS3WireMetadata(opts.Metadata, fullSHA)
+	if newIndex != "" {
+		if wireMeta == nil {
+			wireMeta = make(map[string]string, 1)
+		}
+		wireMeta[ossfs.MetaKeyChunkIndex] = newIndex
+	}
+	createIn := &awss3.CreateMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(clean),
+		Metadata: wireMeta,
+	}
+	applyS3CreateMultipartHeaders(createIn, sys)
+	created, err := s.client.CreateMultipartUpload(ctx, createIn)
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, mapS3Error(err, clean)
+	}
+	uploadID := aws.ToString(created.UploadId)
+	completedOK := false
+	defer func() {
+		if !completedOK {
+			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			_, _ = s.client.AbortMultipartUpload(abortCtx, &awss3.AbortMultipartUploadInput{
+				Bucket:   aws.String(s.bucket),
+				Key:      aws.String(clean),
+				UploadId: aws.String(uploadID),
+			})
+		}
+	}()
+
+	copySource := encodeCopySource(s.bucket, clean)
+	completed := make([]types.CompletedPart, len(localChunks))
+	var (
+		reused      int64
+		transferred int64
+	)
+
+	for i, lc := range localChunks {
+		partNum := int32(i + 1)
+		if reuseMask[i] {
+			end := lc.Offset + lc.Size - 1
+			upOut, upErr := s.client.UploadPartCopy(ctx, &awss3.UploadPartCopyInput{
+				Bucket:          aws.String(s.bucket),
+				Key:             aws.String(clean),
+				UploadId:        aws.String(uploadID),
+				CopySource:      aws.String(copySource),
+				CopySourceRange: aws.String(fmt.Sprintf("bytes=%d-%d", lc.Offset, end)),
+				PartNumber:      aws.Int32(partNum),
+			})
+			if upErr != nil {
+				return ossfs.DeltaUploadResult{}, mapS3Error(upErr, clean)
+			}
+			var etag *string
+			if upOut.CopyPartResult != nil {
+				etag = upOut.CopyPartResult.ETag
+			}
+			completed[i] = types.CompletedPart{PartNumber: aws.Int32(partNum), ETag: etag}
+			reused += lc.Size
+			continue
+		}
+
+		if _, err := r.Seek(lc.Offset, io.SeekStart); err != nil {
+			return ossfs.DeltaUploadResult{}, err
+		}
+		buf := make([]byte, lc.Size)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return ossfs.DeltaUploadResult{}, err
+		}
+		sum := md5.Sum(buf)
+		md5B64 := base64.StdEncoding.EncodeToString(sum[:])
+		upOut, upErr := s.client.UploadPart(ctx, &awss3.UploadPartInput{
+			Bucket:        aws.String(s.bucket),
+			Key:           aws.String(clean),
+			UploadId:      aws.String(uploadID),
+			PartNumber:    aws.Int32(partNum),
+			Body:          bytes.NewReader(buf),
+			ContentLength: aws.Int64(lc.Size),
+			ContentMD5:    aws.String(md5B64),
+		})
+		if upErr != nil {
+			return ossfs.DeltaUploadResult{}, mapS3Error(upErr, clean)
+		}
+		completed[i] = types.CompletedPart{PartNumber: aws.Int32(partNum), ETag: upOut.ETag}
+		transferred += lc.Size
+	}
+
+	compOut, err := s.client.CompleteMultipartUpload(ctx, &awss3.CompleteMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(clean),
+		UploadId: aws.String(uploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{
+			Parts: completed,
+		},
+	})
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, mapS3Error(err, clean)
+	}
+	completedOK = true
+
+	var info ossfs.ObjectInfo
+	if st, sErr := s.Stat(ctx, clean); sErr == nil {
+		st.MultipartPartCount = len(completed)
+		info = st
+	} else {
+		info = ossfs.ObjectInfo{
+			Key:                clean,
+			Size:               size,
+			ModTime:            time.Now().UTC(),
+			ETag:               ossfs.CleanETag(aws.ToString(compOut.ETag)),
+			MultipartPartCount: len(completed),
+		}
+		info.Checksums.SHA256 = fullSHA
+	}
+	return ossfs.DeltaUploadResult{
+		Object:           info,
+		BytesTransferred: transferred,
+		BytesReused:      reused,
+		UsedDelta:        true,
+	}, nil
+}
 
 func encodeCopySource(bucket, key string) string {
 	parts := strings.Split(key, "/")

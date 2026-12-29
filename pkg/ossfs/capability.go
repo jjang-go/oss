@@ -87,6 +87,31 @@ type MultipartLister interface {
 	ListMultipartUploads(ctx context.Context, prefix string) ([]MultipartUploadInfo, error)
 }
 
+// DeltaUploadOptions는 블록·파트 델타 업로드 실행 옵션이다.
+type DeltaUploadOptions struct {
+	ContentType    string
+	System         SystemMetadata
+	Metadata       map[string]string
+	PartSize       int64
+	ChecksumSHA256 string
+	// RemoteInfo가 지정되면 드라이버가 불필요한 선행 Stat/Head 호출을 생략할 수 있다.
+	RemoteInfo *ObjectInfo
+}
+
+// DeltaUploadResult는 델타 업로드의 실제 전송량과 서버 내부 재사용량을 보고한다.
+type DeltaUploadResult struct {
+	Object           ObjectInfo `json:"object"`
+	BytesTransferred int64      `json:"bytesTransferred"`
+	BytesReused      int64      `json:"bytesReused"`
+	UsedDelta        bool       `json:"usedDelta"`
+}
+
+// DeltaUploader는 이미 커밋된 원격 객체의 변경되지 않은 블록·파트를 서버 내부에서 재사용하고
+// 바뀐 조각만 업로드하는 선택 기능이다. 조건이 맞지 않으면 일반 전체 업로드로 폴백한다.
+type DeltaUploader interface {
+	PutDelta(ctx context.Context, key string, r io.ReadSeeker, size int64, opts DeltaUploadOptions) (DeltaUploadResult, error)
+}
+
 // URLCopyOptions는 원격 URL 직접 복사(예: Azure Put Blob/Block From URL) 시 지정하는 메타데이터다.
 type URLCopyOptions struct {
 	ContentType    string
@@ -173,4 +198,9 @@ func AsMetadataUpdater(store Store) (MetadataUpdater, bool) {
 // AsMultipartLister는 store 체인에서 MultipartLister 구현을 찾아 반환한다.
 func AsMultipartLister(store Store) (MultipartLister, bool) {
 	return AsCapability[MultipartLister](store)
+}
+
+// AsDeltaUploader는 store 체인에서 DeltaUploader 구현을 찾아 반환한다.
+func AsDeltaUploader(store Store) (DeltaUploader, bool) {
+	return AsCapability[DeltaUploader](store)
 }

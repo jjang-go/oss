@@ -147,6 +147,15 @@ func TestAzBlobMetadataAndBlockIDEncoding(t *testing.T) {
 	assert.Equal(t, 12345, partNum)
 	_, _, ok = parseBlockID("not-valid-base64!")
 	assert.False(t, ok)
+
+	// 델타 Block ID는 다른 해시·길이에서도 항상 동일한 길이여야 한다.
+	d1 := makeDeltaBlockID("0123456789abcdef", 1024)
+	d2 := makeDeltaBlockID("fedcba9876543210", 4194304)
+	db1, err := base64.StdEncoding.DecodeString(d1)
+	require.NoError(t, err)
+	db2, err := base64.StdEncoding.DecodeString(d2)
+	require.NoError(t, err)
+	assert.Equal(t, len(db1), len(db2))
 }
 
 type countingS3GetStore struct {

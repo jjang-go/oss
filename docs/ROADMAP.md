@@ -29,7 +29,7 @@
 | **Phase 8** | 완료 | `prefix`/`suffix`/`glob`/`keys` 공용 필터 및 `oss sync`·`oss migrate` 통합 (단독 PR) | `pkg/ossfs`(`Filter`, `CompiledFilter`), `sync`·`migrate` 서버사이드 List 최적화 및 `--delete` 범위 가드 | [phase8-unified-filter.md](./specs/phase8-unified-filter.md) |
 | **Phase 9** | 완료 | 메타데이터 3계층·크로스 CSP 메타데이터 보존·`MetadataUpdater` (단독 PR) | `pkg/ossfs`(`SystemMetadata`, `MetadataMode`, `MetadataUpdater`), 4종 드라이버·`migrate`·`oss meta get/set` | [phase9-metadata.md](./specs/phase9-metadata.md) |
 | **Phase 10** | 완료 | 대용량 단일 파일 바이트·파트 단위 이어받기 및 이어올리기 (단독 PR) | 다운로드 `.oss.part` Range Resume, 업로드 체크포인트(S3 `ListParts`·Azure `GetBlockList`·GCS 임시 파트), `oss multipart list/clean` | [phase10-resumable-transfer.md](./specs/phase10-resumable-transfer.md) |
-| **Phase 11** | 계획 | 블록·파트 델타 업로드 (단독 PR) | `DeltaUploader` 선택 인터페이스 (Azure 블록 델타, S3 `UploadPartCopy`, GCS Append `Compose`) | [phase11-delta-upload.md](./specs/phase11-delta-upload.md) |
+| **Phase 11** | 완료 | 블록·파트 델타 업로드 (단독 PR) | `DeltaUploader` 선택 인터페이스 (Azure 블록 델타, S3 `UploadPartCopy`, GCS Append `Compose`), `oss cp/sync --delta` | [phase11-delta-upload.md](./specs/phase11-delta-upload.md) |
 
 ## 의존 순서
 
