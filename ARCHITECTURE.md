@@ -20,6 +20,10 @@
 
 AWS SDK for Go v2 기반 `s3` 및 `s3-compat` 드라이버다. `s3-compat`은 경로 스타일 주소 지정과 필수 시 체크섬 계산 옵션을 기본으로 켠다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
 
+### `pkg/ossfs/driver/azblob`
+
+Azure SDK for Go(`sdk/storage/azblob`, `sdk/azidentity`) 기반 `azblob` 드라이버다. Connection String, SAS 토큰, SharedKey(`static`/`env`/`keyring`), `DefaultAzureCredential`(`native`) 인증을 지원하며 `MultipartUploader`(Block Blob), `Presigner`(SAS), `URLCopier`(`Put Blob/Block From URL` 무중계 Pull), `ServerSideCopier`, `BatchDeleter`를 구현한다. 메타데이터 키 제약(`oss-sha256` ↔ `oss_sha256`)을 자동 변환한다. 핵심 이름: `Store`, `New`, `NewWithServiceClient`, `Options`, `DefaultURLCopyThreshold`.
+
 ### `internal/config`
 
 Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일, 인증 참조(`auth_mode`, `aws_profile`, `*_env`, `secret_ref`), 기본 표시 언어(`Language`)를 관리한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `Masked`, `ResolveSecrets`, `ToDriverConfig`, `ResolveProfile`.

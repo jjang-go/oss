@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/jjang-go/oss/cmd/oss/cmd"
+	_ "github.com/jjang-go/oss/pkg/ossfs/driver/azblob"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/memory"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/s3"
 )

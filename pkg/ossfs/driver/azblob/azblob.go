@@ -1,0 +1,962 @@
+package azblob
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/streaming"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blockblob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/sas"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/service"
+
+	"github.com/jjang-go/oss/pkg/ossfs"
+)
+
+const (
+	azureMetaKeySHA256 = "oss_sha256"
+	urlCopyConcurrency = 4
+	deleteConcurrency  = 8
+)
+
+type pendingUpload struct {
+	key  string
+	opts ossfs.MultipartInitOptions
+}
+
+// Store는 Azure Blob Storage를 ossfs.Store, ServerSideCopier, BatchDeleter,
+// Presigner, MultipartUploader, URLCopier로 구현한다.
+type Store struct {
+	serviceClient    *service.Client
+	containerClient  *container.Client
+	serviceURL       string
+	container        string
+	accountName      string
+	partSize         int64
+	urlCopyThreshold int64
+	sharedKey        *azblob.SharedKeyCredential
+	tokenCred        azcore.TokenCredential
+	sasToken         string
+
+	mu      sync.Mutex
+	uploads map[string]*pendingUpload
+}
+
+// Stat은 Blob GetProperties로 단일 객체 메타데이터와 체크섬을 조회한다.
+func (s *Store) Stat(ctx context.Context, key string) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	bc := s.containerClient.NewBlobClient(clean)
+	props, err := bc.GetProperties(ctx, nil)
+	if err != nil {
+		return ossfs.ObjectInfo{}, mapAzError(err, clean)
+	}
+
+	meta := fromAzureMetadata(props.Metadata)
+	etag := ""
+	if props.ETag != nil {
+		etag = ossfs.CleanETag(string(*props.ETag))
+	}
+	var size int64
+	if props.ContentLength != nil {
+		size = *props.ContentLength
+	}
+	var modTime time.Time
+	if props.LastModified != nil {
+		modTime = *props.LastModified
+	}
+	contentType := ""
+	if props.ContentType != nil {
+		contentType = *props.ContentType
+	}
+	tier := ""
+	if props.AccessTier != nil {
+		tier = *props.AccessTier
+	}
+
+	return ossfs.ObjectInfo{
+		Key:          clean,
+		Size:         size,
+		ModTime:      modTime,
+		ETag:         etag,
+		ContentType:  contentType,
+		Metadata:     meta,
+		StorageClass: tier,
+		Checksums:    extractChecksums(etag, props.ContentMD5, meta),
+	}, nil
+}
+
+// List는 Azure Blob 목록을 한 페이지씩 조회한다. Recursive가 true면 Flat, false면 Hierarchy(Delimiter)로 조회한다.
+func (s *Store) List(ctx context.Context, opts ossfs.ListOptions) (ossfs.ListPage, error) {
+	prefix, err := ossfs.CleanPrefix(opts.Prefix)
+	if err != nil {
+		return ossfs.ListPage{}, err
+	}
+	var prefixPtr *string
+	if prefix != "" {
+		prefixPtr = &prefix
+	}
+	var markerPtr *string
+	if opts.Cursor != "" {
+		m := opts.Cursor
+		markerPtr = &m
+	}
+	var maxResults *int32
+	if opts.MaxKeys > 0 {
+		mr := int32(opts.MaxKeys)
+		maxResults = &mr
+	}
+
+	if opts.Recursive {
+		pager := s.containerClient.NewListBlobsFlatPager(&container.ListBlobsFlatOptions{
+			Prefix:     prefixPtr,
+			Marker:     markerPtr,
+			MaxResults: maxResults,
+			Include:    container.ListBlobsInclude{Metadata: true},
+		})
+		resp, pErr := pager.NextPage(ctx)
+		if pErr != nil {
+			return ossfs.ListPage{}, mapAzError(pErr, prefix)
+		}
+		page := ossfs.ListPage{
+			Objects: make([]ossfs.ObjectInfo, 0, len(resp.Segment.BlobItems)),
+		}
+		for _, item := range resp.Segment.BlobItems {
+			page.Objects = append(page.Objects, blobItemToInfo(item))
+		}
+		if resp.NextMarker != nil && *resp.NextMarker != "" {
+			page.NextCursor = *resp.NextMarker
+			page.IsTruncated = true
+		}
+		return page, nil
+	}
+
+	delim := opts.Delimiter
+	if delim == "" {
+		delim = "/"
+	}
+	pager := s.containerClient.NewListBlobsHierarchyPager(delim, &container.ListBlobsHierarchyOptions{
+		Prefix:     prefixPtr,
+		Marker:     markerPtr,
+		MaxResults: maxResults,
+		Include:    container.ListBlobsInclude{Metadata: true},
+	})
+	resp, pErr := pager.NextPage(ctx)
+	if pErr != nil {
+		return ossfs.ListPage{}, mapAzError(pErr, prefix)
+	}
+	page := ossfs.ListPage{
+		Objects:  make([]ossfs.ObjectInfo, 0, len(resp.Segment.BlobItems)),
+		Prefixes: make([]string, 0, len(resp.Segment.BlobPrefixes)),
+	}
+	for _, bp := range resp.Segment.BlobPrefixes {
+		if bp != nil && bp.Name != nil && *bp.Name != "" {
+			page.Prefixes = append(page.Prefixes, *bp.Name)
+		}
+	}
+	for _, item := range resp.Segment.BlobItems {
+		page.Objects = append(page.Objects, blobItemToInfo(item))
+	}
+	if resp.NextMarker != nil && *resp.NextMarker != "" {
+		page.NextCursor = *resp.NextMarker
+		page.IsTruncated = true
+	}
+	return page, nil
+}
+
+// Get은 Blob DownloadStream으로 객체 본문을 스트림으로 연다.
+func (s *Store) Get(ctx context.Context, key string, opts ossfs.GetOptions) (io.ReadCloser, ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return nil, ossfs.ObjectInfo{}, err
+	}
+	dlOpts := &blob.DownloadStreamOptions{}
+	if opts.RangeEnd >= 0 {
+		start := opts.RangeStart
+		if start < 0 {
+			start = 0
+		}
+		dlOpts.Range = blob.HTTPRange{
+			Offset: start,
+			Count:  opts.RangeEnd - start + 1,
+		}
+	} else if opts.RangeStart > 0 {
+		dlOpts.Range = blob.HTTPRange{
+			Offset: opts.RangeStart,
+			Count:  blob.CountToEnd,
+		}
+	}
+	if opts.IfNoneMatch != "" {
+		etag := azcore.ETag(`"` + ossfs.CleanETag(opts.IfNoneMatch) + `"`)
+		dlOpts.AccessConditions = &blob.AccessConditions{
+			ModifiedAccessConditions: &blob.ModifiedAccessConditions{
+				IfNoneMatch: &etag,
+			},
+		}
+	}
+
+	bc := s.containerClient.NewBlobClient(clean)
+	resp, err := bc.DownloadStream(ctx, dlOpts)
+	if err != nil {
+		return nil, ossfs.ObjectInfo{}, mapAzError(err, clean)
+	}
+
+	meta := fromAzureMetadata(resp.Metadata)
+	etag := ""
+	if resp.ETag != nil {
+		etag = ossfs.CleanETag(string(*resp.ETag))
+	}
+	var size int64
+	if resp.ContentLength != nil {
+		size = *resp.ContentLength
+	}
+	var modTime time.Time
+	if resp.LastModified != nil {
+		modTime = *resp.LastModified
+	}
+	contentType := ""
+	if resp.ContentType != nil {
+		contentType = *resp.ContentType
+	}
+
+	info := ossfs.ObjectInfo{
+		Key:         clean,
+		Size:        size,
+		ModTime:     modTime,
+		ETag:        etag,
+		ContentType: contentType,
+		Metadata:    meta,
+		Checksums:   extractChecksums(etag, resp.ContentMD5, meta),
+	}
+	return resp.Body, info, nil
+}
+
+// Put은 partSize 이하이면 단일 Block Blob 업로드로, 초과하면 StageBlock + CommitBlockList로 전송한다.
+func (s *Store) Put(ctx context.Context, key string, r io.Reader, opts ossfs.PutOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	partSize := opts.PartSize
+	if partSize <= 0 {
+		partSize = s.partSize
+	}
+
+	if opts.ContentLength > 0 && opts.ContentLength <= partSize {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return ossfs.ObjectInfo{}, err
+		}
+		return s.putSingle(ctx, clean, data, opts)
+	}
+
+	firstChunk := make([]byte, partSize+1)
+	n, readErr := io.ReadFull(r, firstChunk)
+	if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+		return s.putSingle(ctx, clean, firstChunk[:n], opts)
+	}
+	if readErr != nil {
+		return ossfs.ObjectInfo{}, readErr
+	}
+
+	return s.putMultipart(ctx, clean, firstChunk[:partSize], firstChunk[partSize:], r, partSize, opts)
+}
+
+func (s *Store) putSingle(ctx context.Context, key string, data []byte, opts ossfs.PutOptions) (ossfs.ObjectInfo, error) {
+	md5Sum := md5.Sum(data)
+	md5Hex := hex.EncodeToString(md5Sum[:])
+	shaSum := sha256.Sum256(data)
+	shaHex := hex.EncodeToString(shaSum[:])
+
+	if opts.ContentMD5 != "" && !strings.EqualFold(strings.TrimSpace(opts.ContentMD5), md5Hex) {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: md5 expected=%s actual=%s", ossfs.ErrChecksumMismatch, opts.ContentMD5, md5Hex)
+	}
+	if opts.ChecksumSHA256 != "" && !strings.EqualFold(strings.TrimSpace(opts.ChecksumSHA256), shaHex) {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: sha256 expected=%s actual=%s", ossfs.ErrChecksumMismatch, opts.ChecksumSHA256, shaHex)
+	}
+
+	azMeta := toAzureMetadata(opts.Metadata, shaHex)
+	headers := &blob.HTTPHeaders{
+		BlobContentMD5: md5Sum[:],
+	}
+	if opts.ContentType != "" {
+		ct := opts.ContentType
+		headers.BlobContentType = &ct
+	}
+
+	bb := s.containerClient.NewBlockBlobClient(key)
+	resp, err := bb.Upload(ctx, streaming.NopCloser(bytes.NewReader(data)), &blockblob.UploadOptions{
+		HTTPHeaders: headers,
+		Metadata:    azMeta,
+	})
+	if err != nil {
+		return ossfs.ObjectInfo{}, mapAzError(err, key)
+	}
+
+	etag := ""
+	if resp.ETag != nil {
+		etag = ossfs.CleanETag(string(*resp.ETag))
+	}
+	modTime := time.Now().UTC()
+	if resp.LastModified != nil {
+		modTime = *resp.LastModified
+	}
+	meta := fromAzureMetadata(azMeta)
+	return ossfs.ObjectInfo{
+		Key:                key,
+		Size:               int64(len(data)),
+		ModTime:            modTime,
+		ETag:               etag,
+		ContentType:        opts.ContentType,
+		Metadata:           meta,
+		MultipartPartCount: 1,
+		Checksums: ossfs.Checksums{
+			MD5:    md5Hex,
+			SHA256: shaHex,
+		},
+	}, nil
+}
+
+func (s *Store) putMultipart(
+	ctx context.Context,
+	key string,
+	firstPart []byte,
+	carryOver []byte,
+	rest io.Reader,
+	partSize int64,
+	opts ossfs.PutOptions,
+) (ossfs.ObjectInfo, error) {
+	initOpts := ossfs.MultipartInitOptions{
+		ContentType:    opts.ContentType,
+		ChecksumSHA256: opts.ChecksumSHA256,
+		Metadata:       opts.Metadata,
+	}
+	uploadID, err := s.CreateMultipart(ctx, key, initOpts)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	completed := false
+	defer func() {
+		if !completed {
+			_ = s.AbortMultipart(context.WithoutCancel(ctx), key, uploadID)
+		}
+	}()
+
+	parts := make([]ossfs.CompletedPart, 0)
+	partNum := 1
+
+	cp, err := s.UploadPart(ctx, key, uploadID, partNum, bytes.NewReader(firstPart), int64(len(firstPart)), "")
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	parts = append(parts, cp)
+	partNum++
+
+	combined := io.MultiReader(bytes.NewReader(carryOver), rest)
+	buf := make([]byte, partSize)
+	for {
+		n, rErr := io.ReadFull(combined, buf)
+		if n > 0 {
+			cp, uErr := s.UploadPart(ctx, key, uploadID, partNum, bytes.NewReader(buf[:n]), int64(n), "")
+			if uErr != nil {
+				return ossfs.ObjectInfo{}, uErr
+			}
+			parts = append(parts, cp)
+			partNum++
+		}
+		if rErr == io.EOF || rErr == io.ErrUnexpectedEOF {
+			break
+		}
+		if rErr != nil {
+			return ossfs.ObjectInfo{}, rErr
+		}
+	}
+
+	info, err := s.CompleteMultipart(ctx, key, uploadID, parts, initOpts)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	completed = true
+	return info, nil
+}
+
+// Delete는 단일 Blob을 삭제한다. 이미 존재하지 않으면(404) 다른 드라이버와 동일하게 멱등(nil)으로 처리한다.
+func (s *Store) Delete(ctx context.Context, key string) error {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return err
+	}
+	bc := s.containerClient.NewBlobClient(clean)
+	_, err = bc.Delete(ctx, nil)
+	if err != nil {
+		mapped := mapAzError(err, clean)
+		if errors.Is(mapped, ossfs.ErrNotFound) {
+			return nil
+		}
+		return mapped
+	}
+	return nil
+}
+
+// Close는 Azure SDK HTTP 클라이언트가 별도 정리를 요구하지 않으므로 nil을 반환한다.
+func (s *Store) Close() error { return nil }
+
+// CreateMultipart는 Azure Block Blob 스테이징 세션을 초기화한다(MultipartUploader 구현).
+func (s *Store) CreateMultipart(_ context.Context, key string, opts ossfs.MultipartInitOptions) (string, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return "", err
+	}
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	uploadID := hex.EncodeToString(b[:])
+
+	s.mu.Lock()
+	s.uploads[uploadID] = &pendingUpload{key: clean, opts: opts}
+	s.mu.Unlock()
+	return uploadID, nil
+}
+
+// UploadPart는 고정 길이 Block ID로 단일 블록을 Azure 스테이징 영역에 올린다(MultipartUploader 구현).
+func (s *Store) UploadPart(ctx context.Context, key, uploadID string, partNumber int, r io.Reader, size int64, contentMD5Hex string) (ossfs.CompletedPart, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.CompletedPart{}, err
+	}
+	if partNumber < 1 {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part number must be >= 1", ossfs.ErrInvalidKey)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return ossfs.CompletedPart{}, err
+	}
+	if size > 0 && int64(len(data)) != size {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part size mismatch expected=%d actual=%d", ossfs.ErrChecksumMismatch, size, len(data))
+	}
+
+	sum := md5.Sum(data)
+	actualHex := hex.EncodeToString(sum[:])
+	if contentMD5Hex != "" && !strings.EqualFold(strings.TrimSpace(contentMD5Hex), actualHex) {
+		return ossfs.CompletedPart{}, fmt.Errorf("%w: part md5 expected=%s actual=%s", ossfs.ErrChecksumMismatch, contentMD5Hex, actualHex)
+	}
+
+	blockID := makeBlockID(uploadID, partNumber)
+	bb := s.containerClient.NewBlockBlobClient(clean)
+	_, err = bb.StageBlock(ctx, blockID, streaming.NopCloser(bytes.NewReader(data)), &blockblob.StageBlockOptions{
+		TransactionalValidation: blob.TransferValidationTypeMD5(sum[:]),
+	})
+	if err != nil {
+		return ossfs.CompletedPart{}, mapAzError(err, clean)
+	}
+	return ossfs.CompletedPart{
+		PartNumber: partNumber,
+		ETag:       actualHex,
+	}, nil
+}
+
+// CompleteMultipart는 스테이징된 Block ID 목록을 번호 오름차순으로 커밋해 Blob을 확정한다(MultipartUploader 구현).
+func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, parts []ossfs.CompletedPart, opts ossfs.MultipartInitOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	if len(parts) == 0 {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: no multipart parts provided", ossfs.ErrInvalidKey)
+	}
+
+	sorted := make([]ossfs.CompletedPart, len(parts))
+	copy(sorted, parts)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].PartNumber < sorted[j].PartNumber })
+
+	blockIDs := make([]string, 0, len(sorted))
+	for _, p := range sorted {
+		blockIDs = append(blockIDs, makeBlockID(uploadID, p.PartNumber))
+	}
+
+	s.mu.Lock()
+	sess := s.uploads[uploadID]
+	s.mu.Unlock()
+
+	contentType := opts.ContentType
+	checksumSHA := opts.ChecksumSHA256
+	meta := opts.Metadata
+	if sess != nil {
+		if contentType == "" {
+			contentType = sess.opts.ContentType
+		}
+		if checksumSHA == "" {
+			checksumSHA = sess.opts.ChecksumSHA256
+		}
+		if len(meta) == 0 {
+			meta = sess.opts.Metadata
+		}
+	}
+
+	var headers *blob.HTTPHeaders
+	if contentType != "" {
+		ct := contentType
+		headers = &blob.HTTPHeaders{BlobContentType: &ct}
+	}
+	bb := s.containerClient.NewBlockBlobClient(clean)
+	resp, err := bb.CommitBlockList(ctx, blockIDs, &blockblob.CommitBlockListOptions{
+		HTTPHeaders: headers,
+		Metadata:    toAzureMetadata(meta, checksumSHA),
+	})
+	if err != nil {
+		return ossfs.ObjectInfo{}, mapAzError(err, clean)
+	}
+
+	s.mu.Lock()
+	delete(s.uploads, uploadID)
+	s.mu.Unlock()
+
+	if st, sErr := s.Stat(ctx, clean); sErr == nil {
+		st.MultipartPartCount = len(sorted)
+		return st, nil
+	}
+	etag := ""
+	if resp.ETag != nil {
+		etag = ossfs.CleanETag(string(*resp.ETag))
+	}
+	return ossfs.ObjectInfo{
+		Key:                clean,
+		ModTime:            time.Now().UTC(),
+		ETag:               etag,
+		ContentType:        contentType,
+		MultipartPartCount: len(sorted),
+	}, nil
+}
+
+// AbortMultipart는 로컬 멀티파트 세션을 제거한다. 커밋되지 않은 스테이징 블록은 Azure가 자동 정리한다(MultipartUploader 구현).
+func (s *Store) AbortMultipart(_ context.Context, _ string, uploadID string) error {
+	s.mu.Lock()
+	delete(s.uploads, uploadID)
+	s.mu.Unlock()
+	return nil
+}
+
+// CopyFromURL은 Azure 서버가 원격 URL에서 직접 데이터를 Pull하도록 요청한다(URLCopier 구현).
+// opts.Size가 urlCopyThreshold를 초과하면 StageBlockFromURL + CommitBlockList 병렬 블록 복사로 전환한다.
+func (s *Store) CopyFromURL(ctx context.Context, srcURL, dstKey string, opts ossfs.URLCopyOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(dstKey)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	if strings.TrimSpace(srcURL) == "" {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: source url cannot be empty", ossfs.ErrInvalidKey)
+	}
+
+	azMeta := toAzureMetadata(opts.Metadata, opts.ChecksumSHA256)
+	var headers *blob.HTTPHeaders
+	if opts.ContentType != "" {
+		ct := opts.ContentType
+		headers = &blob.HTTPHeaders{BlobContentType: &ct}
+	}
+
+	bb := s.containerClient.NewBlockBlobClient(clean)
+	if opts.Size > 0 && opts.Size > s.urlCopyThreshold {
+		return s.copyFromURLChunked(ctx, bb, srcURL, clean, opts.Size, headers, azMeta)
+	}
+
+	resp, err := bb.UploadBlobFromURL(ctx, srcURL, &blockblob.UploadBlobFromURLOptions{
+		HTTPHeaders: headers,
+		Metadata:    azMeta,
+	})
+	if err != nil {
+		// 서명 토큰이 포함된 srcURL 원문을 오류 메시지에 절대 노출하지 않는다.
+		return ossfs.ObjectInfo{}, mapAzError(err, clean)
+	}
+
+	if st, sErr := s.Stat(ctx, clean); sErr == nil {
+		return st, nil
+	}
+	etag := ""
+	if resp.ETag != nil {
+		etag = ossfs.CleanETag(string(*resp.ETag))
+	}
+	return ossfs.ObjectInfo{
+		Key:         clean,
+		Size:        opts.Size,
+		ModTime:     time.Now().UTC(),
+		ETag:        etag,
+		ContentType: opts.ContentType,
+		Metadata:    fromAzureMetadata(azMeta),
+	}, nil
+}
+
+func (s *Store) copyFromURLChunked(
+	ctx context.Context,
+	bb *blockblob.Client,
+	srcURL, dstKey string,
+	totalSize int64,
+	headers *blob.HTTPHeaders,
+	azMeta map[string]*string,
+) (ossfs.ObjectInfo, error) {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	uploadID := hex.EncodeToString(b[:])
+
+	chunkSize := s.partSize
+	if chunkSize <= 0 {
+		chunkSize = ossfs.DefaultPartSize
+	}
+	numParts := int((totalSize + chunkSize - 1) / chunkSize)
+	blockIDs := make([]string, numParts)
+	for i := 0; i < numParts; i++ {
+		blockIDs[i] = makeBlockID(uploadID, i+1)
+	}
+
+	jobs := make(chan int, numParts)
+	for i := 0; i < numParts; i++ {
+		jobs <- i
+	}
+	close(jobs)
+
+	workers := urlCopyConcurrency
+	if workers > numParts {
+		workers = numParts
+	}
+
+	partCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if partCtx.Err() != nil {
+					return
+				}
+				start := int64(idx) * chunkSize
+				count := chunkSize
+				if start+count > totalSize {
+					count = totalSize - start
+				}
+				_, sErr := bb.StageBlockFromURL(partCtx, blockIDs[idx], srcURL, &blockblob.StageBlockFromURLOptions{
+					Range: blob.HTTPRange{
+						Offset: start,
+						Count:  count,
+					},
+				})
+				if sErr != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = mapAzError(sErr, dstKey)
+					}
+					errMu.Unlock()
+					cancel()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return ossfs.ObjectInfo{}, firstErr
+	}
+
+	resp, err := bb.CommitBlockList(ctx, blockIDs, &blockblob.CommitBlockListOptions{
+		HTTPHeaders: headers,
+		Metadata:    azMeta,
+	})
+	if err != nil {
+		return ossfs.ObjectInfo{}, mapAzError(err, dstKey)
+	}
+	if st, sErr := s.Stat(ctx, dstKey); sErr == nil {
+		st.MultipartPartCount = numParts
+		return st, nil
+	}
+	etag := ""
+	if resp.ETag != nil {
+		etag = ossfs.CleanETag(string(*resp.ETag))
+	}
+	return ossfs.ObjectInfo{
+		Key:                dstKey,
+		Size:               totalSize,
+		ModTime:            time.Now().UTC(),
+		ETag:               etag,
+		Metadata:           fromAzureMetadata(azMeta),
+		MultipartPartCount: numParts,
+	}, nil
+}
+
+// PresignGet은 읽기 전용 Blob SAS URL을 발급한다(Presigner 구현).
+func (s *Store) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	return s.presignBlob(ctx, s.container, key, sas.BlobPermissions{Read: true}, ttl)
+}
+
+// PresignPut은 생성·쓰기 전용 Blob SAS URL을 발급한다(Presigner 구현).
+func (s *Store) PresignPut(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	return s.presignBlob(ctx, s.container, key, sas.BlobPermissions{Create: true, Write: true}, ttl)
+}
+
+func (s *Store) presignBlob(ctx context.Context, containerName, key string, perms sas.BlobPermissions, ttl time.Duration) (string, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return "", err
+	}
+	if ttl <= 0 {
+		ttl = 30 * time.Minute
+	}
+
+	blobURL := fmt.Sprintf("%s/%s/%s", s.serviceURL, containerName, clean)
+	if s.sasToken != "" {
+		return appendQuery(blobURL, s.sasToken)
+	}
+
+	protocol := sas.ProtocolHTTPS
+	if strings.HasPrefix(strings.ToLower(s.serviceURL), "http://") {
+		protocol = sas.ProtocolHTTPSandHTTP
+	}
+	now := time.Now().UTC()
+	sigVals := sas.BlobSignatureValues{
+		Protocol:      protocol,
+		StartTime:     now.Add(-1 * time.Minute),
+		ExpiryTime:    now.Add(ttl),
+		Permissions:   perms.String(),
+		ContainerName: containerName,
+		BlobName:      clean,
+	}
+
+	if s.sharedKey != nil {
+		qp, qErr := sigVals.SignWithSharedKey(s.sharedKey)
+		if qErr != nil {
+			return "", fmt.Errorf("azblob: failed to sign blob sas: %w", qErr)
+		}
+		return blobURL + "?" + qp.Encode(), nil
+	}
+	if s.tokenCred != nil {
+		startStr := now.Add(-1 * time.Minute).Format(sas.TimeFormat)
+		expiryStr := now.Add(ttl).Format(sas.TimeFormat)
+		udc, uErr := s.serviceClient.GetUserDelegationCredential(ctx, service.KeyInfo{
+			Start:  &startStr,
+			Expiry: &expiryStr,
+		}, nil)
+		if uErr != nil {
+			return "", fmt.Errorf("azblob: failed to acquire user delegation credential: %w", uErr)
+		}
+		qp, qErr := sigVals.SignWithUserDelegation(udc)
+		if qErr != nil {
+			return "", fmt.Errorf("azblob: failed to sign user delegation sas: %w", qErr)
+		}
+		return blobURL + "?" + qp.Encode(), nil
+	}
+	return "", fmt.Errorf("%w: presign requires shared key, token credential, or sas token", ossfs.ErrNotSupported)
+}
+
+// Copy는 동일 스토리지 계정 내 객체를 서버사이드 URL 복사로 복제한다(ServerSideCopier 구현).
+func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.CopyOptions) (ossfs.ObjectInfo, error) {
+	srcClean, err := ossfs.CleanKey(srcKey)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	srcContainer := opts.SourceBucket
+	if srcContainer == "" {
+		srcContainer = s.container
+	}
+
+	var srcURL string
+	if s.sharedKey != nil || s.tokenCred != nil || s.sasToken != "" {
+		srcURL, err = s.presignBlob(ctx, srcContainer, srcClean, sas.BlobPermissions{Read: true}, 15*time.Minute)
+		if err != nil {
+			return ossfs.ObjectInfo{}, err
+		}
+	} else {
+		srcURL = fmt.Sprintf("%s/%s/%s", s.serviceURL, srcContainer, srcClean)
+	}
+
+	return s.CopyFromURL(ctx, srcURL, dstKey, ossfs.URLCopyOptions{
+		ContentType: opts.ContentType,
+		Metadata:    opts.Metadata,
+	})
+}
+
+// DeleteBatch는 제한된 동시성으로 여러 Blob을 병렬 삭제한다(BatchDeleter 구현).
+func (s *Store) DeleteBatch(ctx context.Context, keys []string) ([]ossfs.DeleteError, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	jobs := make(chan string, len(keys))
+	for _, k := range keys {
+		jobs <- k
+	}
+	close(jobs)
+
+	workers := deleteConcurrency
+	if workers > len(keys) {
+		workers = len(keys)
+	}
+
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		errs []ossfs.DeleteError
+	)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for k := range jobs {
+				if err := s.Delete(ctx, k); err != nil {
+					mu.Lock()
+					errs = append(errs, ossfs.DeleteError{Key: k, Err: err})
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return errs, nil
+}
+
+// makeBlockID는 Azure Block Blob 규칙(동일 블롭 내 모든 Block ID의 바이트 길이 동일)을 만족하는 고정 길이 Base64 ID를 만든다.
+func makeBlockID(uploadID string, partNumber int) string {
+	raw := fmt.Sprintf("%s-%06d", uploadID, partNumber)
+	return base64.StdEncoding.EncodeToString([]byte(raw))
+}
+
+// toAzureMetadata는 Azure 메타데이터 키 제약(하이픈 불가)에 맞춰 키를 변환한다.
+func toAzureMetadata(src map[string]string, sha256Hex string) map[string]*string {
+	if len(src) == 0 && sha256Hex == "" {
+		return nil
+	}
+	dst := make(map[string]*string, len(src)+1)
+	for k, v := range src {
+		normKey := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(k)), "-", "_")
+		if normKey == "" {
+			continue
+		}
+		val := v
+		dst[normKey] = &val
+	}
+	if sha256Hex != "" {
+		val := strings.ToLower(strings.TrimSpace(sha256Hex))
+		dst[azureMetaKeySHA256] = &val
+	}
+	return dst
+}
+
+// fromAzureMetadata는 Azure 메타데이터 키를 소문자로 정규화하고 oss_sha256을 ossfs.MetaKeySHA256으로 복원한다.
+func fromAzureMetadata(src map[string]*string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		if v == nil {
+			continue
+		}
+		norm := strings.ToLower(strings.TrimSpace(k))
+		if norm == azureMetaKeySHA256 {
+			norm = ossfs.MetaKeySHA256
+		}
+		dst[norm] = *v
+	}
+	return dst
+}
+
+func blobItemToInfo(item *container.BlobItem) ossfs.ObjectInfo {
+	if item == nil {
+		return ossfs.ObjectInfo{}
+	}
+	key := ""
+	if item.Name != nil {
+		key = *item.Name
+	}
+	var size int64
+	var modTime time.Time
+	etag := ""
+	contentType := ""
+	tier := ""
+	var contentMD5 []byte
+	if item.Properties != nil {
+		if item.Properties.ContentLength != nil {
+			size = *item.Properties.ContentLength
+		}
+		if item.Properties.LastModified != nil {
+			modTime = *item.Properties.LastModified
+		}
+		if item.Properties.ETag != nil {
+			etag = ossfs.CleanETag(string(*item.Properties.ETag))
+		}
+		if item.Properties.ContentType != nil {
+			contentType = *item.Properties.ContentType
+		}
+		if item.Properties.AccessTier != nil {
+			tier = string(*item.Properties.AccessTier)
+		}
+		contentMD5 = item.Properties.ContentMD5
+	}
+	meta := fromAzureMetadata(item.Metadata)
+	return ossfs.ObjectInfo{
+		Key:          key,
+		Size:         size,
+		ModTime:      modTime,
+		ETag:         etag,
+		ContentType:  contentType,
+		Metadata:     meta,
+		StorageClass: tier,
+		Checksums:    extractChecksums(etag, contentMD5, meta),
+	}
+}
+
+func extractChecksums(cleanedETag string, contentMD5 []byte, meta map[string]string) ossfs.Checksums {
+	var cs ossfs.Checksums
+	if len(contentMD5) > 0 {
+		cs.MD5 = hex.EncodeToString(contentMD5)
+	} else if ossfs.IsSinglePartMD5ETag(cleanedETag) {
+		cs.MD5 = cleanedETag
+	}
+	for k, v := range meta {
+		if strings.EqualFold(k, ossfs.MetaKeySHA256) && v != "" {
+			cs.SHA256 = strings.ToLower(strings.TrimSpace(v))
+			break
+		}
+	}
+	return cs
+}
+
+func mapAzError(err error, key string) error {
+	if err == nil {
+		return nil
+	}
+	if bloberror.HasCode(err, bloberror.BlobNotFound, bloberror.ContainerNotFound) {
+		return fmt.Errorf("%w: %s", ossfs.ErrNotFound, key)
+	}
+	if bloberror.HasCode(err, bloberror.MD5Mismatch, bloberror.CRC64Mismatch) {
+		return fmt.Errorf("%w: %s", ossfs.ErrChecksumMismatch, key)
+	}
+	var respErr *azcore.ResponseError
+	if errors.As(err, &respErr) {
+		if respErr.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("%w: %s", ossfs.ErrNotFound, key)
+		}
+		return fmt.Errorf("azblob: %s (status %d, code %s)", key, respErr.StatusCode, respErr.ErrorCode)
+	}
+	return err
+}

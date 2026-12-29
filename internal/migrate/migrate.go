@@ -749,6 +749,12 @@ func objectsMatch(src, dst ossfs.ObjectInfo) (bool, string) {
 		}
 		return false, ossfs.ReasonSHA256Mismatch
 	}
+	if src.Checksums.MD5 != "" && dst.Checksums.MD5 != "" {
+		if strings.EqualFold(src.Checksums.MD5, dst.Checksums.MD5) {
+			return true, ossfs.ReasonETagMatch
+		}
+		return false, ossfs.ReasonETagMismatch
+	}
 	srcETag := ossfs.CleanETag(src.ETag)
 	dstETag := ossfs.CleanETag(dst.ETag)
 	if srcETag != "" && dstETag != "" && srcETag == dstETag {
