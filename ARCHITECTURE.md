@@ -52,6 +52,18 @@ Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.ya
 
 Google Cloud Storage Transfer Service(STS)를 `ManagedBatchProvider`(`DirectionPull`, GCS 목적지 전용)로 연결하는 어댑터다. `CreateTransferJob` → `RunTransferJob` → LRO 대기와 임시 CSV 매니페스트 연동, 로컬 에뮬레이터 루프백 보호를 지원한다. 핵심 이름: `Provider`, `Config`, `ClientFactory`, `NewProvider`.
 
+### `internal/migrate/datasync`
+
+AWS DataSync를 `ManagedBatchProvider`(`DirectionPull`/`DirectionPush` 양방향)로 연결하는 어댑터다. `Client` 인터페이스와 `ClientFactory` 주입, 임시 매니페스트 연동, 운영 모드 로컬 루프백 차단을 지원한다. 핵심 이름: `Provider`, `Config`, `Client`, `NewPullProvider`, `NewPushProvider`, `RegisterAll`.
+
+### `internal/migrate/r2slurper`
+
+Cloudflare R2 Super Slurper를 `ManagedBatchProvider`(`DirectionPull`, R2 목적지 전용)로 연결하는 REST API 어댑터다. 핵심 이름: `Provider`, `Config`, `NewProvider`.
+
+### `internal/migrate/azmover`
+
+Azure Storage Mover를 `ManagedBatchProvider`(`DirectionPull`, Azure Blob 목적지 전용)로 연결하는 ARM REST API 어댑터다. 핵심 이름: `Provider`, `Config`, `TokenProvider`, `NewProvider`.
+
 ### `internal/tui`
 
 Bubbletea + Lipgloss 기반 대화형 탐색기다. 런타임 언어 전환(`L` 키), 인플레이스 상세 조회(`i` 키, 3계층 메타데이터 표시), 안전한 삭제 확인, CJK 전각 문자 폭 정렬을 지원한다. 핵심 이름: `Model`, `ProfileEntry`, `NewModel`.
