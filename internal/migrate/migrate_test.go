@@ -203,12 +203,17 @@ func (m *mockURLCopierStore) CopyFromURL(_ context.Context, srcURL, dstKey strin
 
 type countingListStore struct {
 	*memory.Store
-	listCalls atomic.Int32
+	mu           sync.Mutex
+	listCalls    atomic.Int32
+	listPrefixes []string
 }
 
 func (c *countingListStore) Unwrap() ossfs.Store { return c.Store }
 func (c *countingListStore) List(ctx context.Context, opts ossfs.ListOptions) (ossfs.ListPage, error) {
 	c.listCalls.Add(1)
+	c.mu.Lock()
+	c.listPrefixes = append(c.listPrefixes, opts.Prefix)
+	c.mu.Unlock()
 	return c.Store.List(ctx, opts)
 }
 
@@ -416,8 +421,37 @@ func TestPartialMigrationSingleKeyGlobAndExplicitKeys(t *testing.T) {
 	assert.Equal(t, beforeLists, srcMem.listCalls.Load())
 	_, err = dstMem.Stat(ctx, "keys/d/a.json")
 	require.NoError(t, err)
-	_, err = dstMem.Stat(ctx, "keys/d/note.md")
+	_, err = dstMem.Stat(context.Background(), "keys/d/note.md")
 	require.NoError(t, err)
+
+	// 4. IncludePrefixes + IncludeSuffixes + ExcludeSuffixes + 서버사이드 List(Prefix) 최적화 검증
+	prefixSrc := &countingListStore{Store: memory.New(0)}
+	prefixDst := memory.New(0)
+	for _, k := range []string{"logs/2026/a.json", "logs/2026/b.tmp.json", "logs/2025/old.json"} {
+		_, err = prefixSrc.Put(ctx, k, strings.NewReader("v-"+k), ossfs.PutOptions{})
+		require.NoError(t, err)
+	}
+	rep, err = eng.Run(ctx,
+		migrate.Endpoint{Name: "ps", Driver: "s3", EndpointURL: "http://src", Store: prefixSrc},
+		migrate.Endpoint{Name: "pd", Driver: "s3-compat", EndpointURL: "http://dst", Store: prefixDst},
+		"logs/", "out/",
+		migrate.Options{
+			Filter: migrate.FilterOptions{
+				IncludePrefixes: []string{"2026/", "2026/sub/"},
+				IncludeSuffixes: []string{".json"},
+				ExcludeSuffixes: []string{".tmp.json"},
+			},
+		},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, 1, rep.Migrated)
+	assert.Equal(t, []string{"logs/2026/"}, prefixSrc.listPrefixes)
+	_, err = prefixDst.Stat(ctx, "out/2026/a.json")
+	require.NoError(t, err)
+	_, err = prefixDst.Stat(ctx, "out/2026/b.tmp.json")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
+	_, err = prefixDst.Stat(ctx, "out/2025/old.json")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
 }
 
 func TestBatchManifestLifecycleAndFilterFallback(t *testing.T) {

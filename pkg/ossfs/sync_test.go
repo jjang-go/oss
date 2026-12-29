@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,4 +144,125 @@ func TestSyncDownloadCorruptionPreservesLocalFile(t *testing.T) {
 	got, readErr := os.ReadFile(localPath)
 	require.NoError(t, readErr)
 	assert.Equal(t, originalLocal, got)
+}
+
+type spyListStore struct {
+	*memory.Store
+	mu           sync.Mutex
+	listPrefixes []string
+}
+
+func (s *spyListStore) Unwrap() ossfs.Store { return s.Store }
+
+func (s *spyListStore) List(ctx context.Context, opts ossfs.ListOptions) (ossfs.ListPage, error) {
+	s.mu.Lock()
+	s.listPrefixes = append(s.listPrefixes, opts.Prefix)
+	s.mu.Unlock()
+	return s.Store.List(ctx, opts)
+}
+
+func (s *spyListStore) resetPrefixes() {
+	s.mu.Lock()
+	s.listPrefixes = nil
+	s.mu.Unlock()
+}
+
+func (s *spyListStore) prefixes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make([]string, len(s.listPrefixes))
+	copy(cp, s.listPrefixes)
+	return cp
+}
+
+func TestSyncUnifiedFilterPrefixOptimizationAndDeleteGuard(t *testing.T) {
+	ctx := context.Background()
+	store := &spyListStore{Store: memory.New(0)}
+	syncer := ossfs.NewSyncer(store)
+
+	srcDir := t.TempDir()
+	writeFile := func(rel, body string) {
+		full := filepath.Join(srcDir, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(body), 0o644))
+	}
+	writeFile("2026/01/a.json", "a")
+	writeFile("2026/02/b.json", "b")
+	writeFile("2026/02/b.tmp.json", "skip-tmp-suffix")
+	writeFile("2026/tmp/c.json", "skip-exclude-prefix")
+	writeFile("2025/old.json", "skip-outside-prefix")
+
+	// 원격에 범위 밖 파일과 범위 안 잉여 파일을 미리 둔다.
+	_, err := store.Put(ctx, "root/2025/keep-remote.json", bytes.NewReader([]byte("keep")), ossfs.PutOptions{})
+	require.NoError(t, err)
+	_, err = store.Put(ctx, "root/2026/01/stale.json", bytes.NewReader([]byte("stale")), ossfs.PutOptions{})
+	require.NoError(t, err)
+
+	filter := ossfs.Filter{
+		IncludePrefixes: []string{"2026/", "2026/01/"},
+		ExcludePrefixes: []string{"2026/tmp/"},
+		IncludeSuffixes: []string{".json"},
+		ExcludeSuffixes: []string{".tmp.json"},
+	}
+
+	rep, err := syncer.UploadDir(ctx, srcDir, "root/", ossfs.SyncOptions{
+		Filter:      filter,
+		DeleteExtra: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, rep.Uploaded)
+	assert.Equal(t, 1, rep.Deleted)
+	// 루트("root/") 전체 List 대신 축약된 "root/2026/"만 호출해야 한다.
+	assert.Equal(t, []string{"root/2026/"}, store.prefixes())
+
+	// 범위 안 잉여 객체는 삭제되고 범위 밖 객체는 보존돼야 한다.
+	_, err = store.Stat(ctx, "root/2026/01/stale.json")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
+	_, err = store.Stat(ctx, "root/2025/keep-remote.json")
+	require.NoError(t, err)
+	_, err = store.Stat(ctx, "root/2026/02/b.tmp.json")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
+	_, err = store.Stat(ctx, "root/2026/tmp/c.json")
+	require.ErrorIs(t, err, ossfs.ErrNotFound)
+
+	// 다운로드 + DeleteExtra 범위 가드 및 서버사이드 List(Prefix) 최적화 검증
+	dstDir := t.TempDir()
+	outsideLocal := filepath.Join(dstDir, "2025", "keep-local.json")
+	staleLocal := filepath.Join(dstDir, "2026", "01", "stale-local.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(outsideLocal), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Dir(staleLocal), 0o755))
+	require.NoError(t, os.WriteFile(outsideLocal, []byte("keep-local"), 0o644))
+	require.NoError(t, os.WriteFile(staleLocal, []byte("stale-local"), 0o644))
+
+	store.resetPrefixes()
+	dRep, err := syncer.DownloadDir(ctx, "root/", dstDir, ossfs.SyncOptions{
+		Filter:      filter,
+		DeleteExtra: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, dRep.Downloaded)
+	assert.Equal(t, 1, dRep.Deleted)
+	assert.Equal(t, []string{"root/2026/"}, store.prefixes())
+	_, err = os.Stat(outsideLocal)
+	require.NoError(t, err)
+	_, err = os.Stat(staleLocal)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// Keys 명시 시 전체 List 호출이 0회여야 한다.
+	store.resetPrefixes()
+	kRep, err := syncer.UploadDir(ctx, srcDir, "bykey/", ossfs.SyncOptions{
+		Filter:      ossfs.Filter{Keys: []string{"2026/01/a.json"}},
+		DeleteExtra: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, kRep.Uploaded)
+	assert.Empty(t, store.prefixes())
+
+	store.resetPrefixes()
+	kDown, err := syncer.DownloadDir(ctx, "bykey/", t.TempDir(), ossfs.SyncOptions{
+		Filter: ossfs.Filter{Keys: []string{"2026/01/a.json"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, kDown.Downloaded)
+	assert.Empty(t, store.prefixes())
 }

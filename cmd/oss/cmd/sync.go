@@ -10,12 +10,20 @@ import (
 
 func newSyncCmd(opts *Options) *cobra.Command {
 	var (
-		dryRun      bool
-		deleteExtra bool
-		force       bool
-		strategy    string
-		concurrency int
-		partSize    int64
+		dryRun          bool
+		deleteExtra     bool
+		force           bool
+		strategy        string
+		concurrency     int
+		partSize        int64
+		includes        []string
+		excludes        []string
+		includePrefixes []string
+		excludePrefixes []string
+		includeSuffixes []string
+		excludeSuffixes []string
+		keys            []string
+		keysFile        string
 	)
 
 	syncCmd := &cobra.Command{
@@ -54,6 +62,15 @@ func newSyncCmd(opts *Options) *cobra.Command {
 				psBytes = prof.PartSizeMB * 1024 * 1024
 			}
 
+			allKeys := append([]string(nil), keys...)
+			if keysFile != "" {
+				fileKeys, fErr := ossfs.LoadKeysFile(keysFile)
+				if fErr != nil {
+					return fErr
+				}
+				allKeys = append(allKeys, fileKeys...)
+			}
+
 			syncOpts := ossfs.SyncOptions{
 				Strategy:    strat,
 				PartSize:    psBytes,
@@ -61,6 +78,15 @@ func newSyncCmd(opts *Options) *cobra.Command {
 				DryRun:      dryRun,
 				DeleteExtra: deleteExtra,
 				Force:       force,
+				Filter: ossfs.Filter{
+					Include:         includes,
+					Exclude:         excludes,
+					IncludePrefixes: includePrefixes,
+					ExcludePrefixes: excludePrefixes,
+					IncludeSuffixes: includeSuffixes,
+					ExcludeSuffixes: excludeSuffixes,
+					Keys:            allKeys,
+				},
 			}
 
 			syncer := ossfs.NewSyncer(store)
@@ -96,5 +122,13 @@ func newSyncCmd(opts *Options) *cobra.Command {
 	syncCmd.Flags().StringVar(&strategy, "strategy", "auto", "Comparison strategy (auto, etag, size-mtime)")
 	syncCmd.Flags().IntVar(&concurrency, "concurrency", 0, "Parallel worker count (default: profile or 4)")
 	syncCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")
+	syncCmd.Flags().StringArrayVar(&includes, "include", nil, "Glob pattern to include (repeatable)")
+	syncCmd.Flags().StringArrayVar(&excludes, "exclude", nil, "Glob pattern to exclude (repeatable, takes precedence)")
+	syncCmd.Flags().StringArrayVar(&includePrefixes, "include-prefix", nil, "Literal prefix to include (repeatable, server-side List optimization)")
+	syncCmd.Flags().StringArrayVar(&excludePrefixes, "exclude-prefix", nil, "Literal prefix to exclude (repeatable, takes precedence)")
+	syncCmd.Flags().StringArrayVar(&includeSuffixes, "include-suffix", nil, "Literal suffix to include (repeatable)")
+	syncCmd.Flags().StringArrayVar(&excludeSuffixes, "exclude-suffix", nil, "Literal suffix to exclude (repeatable, takes precedence)")
+	syncCmd.Flags().StringArrayVar(&keys, "key", nil, "Explicit object key / relative path to sync (repeatable)")
+	syncCmd.Flags().StringVar(&keysFile, "keys-file", "", "Path to a newline-delimited list of object keys")
 	return syncCmd
 }

@@ -144,13 +144,13 @@ func FindManagedProvider(src, dst Endpoint) (ManagedTransferProvider, bool) {
 // checkBatchFilterSupport는 요청된 부분 이전 조건을 배치 프로바이더가 표현할 수 있는지와
 // 임시 매니페스트 CSV 업로드가 필요한지를 반환한다.
 func checkBatchFilterSupport(caps ManagedCapabilities, filter FilterOptions, hasSkipped bool) (needsManifest bool, ok bool) {
-	if filter.HasKeys() || hasSkipped {
+	if filter.HasKeys() || hasSkipped || filter.HasPrefixes() || filter.HasSuffixes() {
 		if caps.SupportsManifest {
 			return true, true
 		}
 		return false, false
 	}
-	if filter.HasPatterns() {
+	if filter.HasGlobs() {
 		if caps.SupportsGlob {
 			return false, true
 		}

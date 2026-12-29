@@ -6,7 +6,7 @@
 
 ## 목적과 주요 기능
 
-현재 **Phase 1 ~ Phase 7** 전체 범위가 구현되어 있다.
+현재 **Phase 1 ~ Phase 8** 범위가 구현되어 있다(Phase 9 Resume 이어받기·이어올리기, Phase 10 블록·파트 델타 업로드는 각각 단독 PR로 순차 진행 예정).
 
 - **독립 공용 패키지(`pkg/ossfs`)**: CLI·웹·GUI·로거 의존성이 없는 순수 Go 표준 라이브러리 패키지로 `Store`, `Logger`, 선택 기능(`ServerSideCopier`, `BatchDeleter`, `Presigner`) + `AsCapability`, Go 표준 `io/fs.FS` 어댑터(`AsIOFS`), 레지스트리, 미들웨어(`WithLogging`, `WithRetry`, `WithProgress`)를 제공한다.
 - **영문 로그(`uber-go/zap`) 및 다국어(i18n)**: 런타임 오류와 로그는 영어로 통일하며, 기본 표시 언어는 영어(`en`)다. `--lang ko`(또는 `OSS_LANG`, 설정 파일 `language`)로 한국어 전환이 가능하며, 새 언어는 `internal/i18n/locales/<lang>.json` 파일만 추가해 확장할 수 있다.
@@ -14,7 +14,7 @@
 - **AWS S3 / S3 호환 드라이버(`driver/s3`)**: AWS SDK for Go v2 기반으로 `s3`와 `s3-compat`(MinIO, Cloudflare R2, Garage, RustFS 등)을 지원한다. `s3-compat`은 경로 스타일 주소 지정과 `RequestChecksumCalculationWhenRequired` 옵션을 기본 적용해 비호환 501 오류를 피한다.
 - **Microsoft Azure Blob Storage 드라이버(`driver/azblob`)**: Azure SDK for Go 기반으로 `azblob`을 지원한다. `DefaultAzureCredential`(`native`), Connection String, Account Key(OS 키체인/환경 변수 참조), SAS 토큰을 지원하며, `Put Blob/Block From URL` 기반 무중계 `url-pull`과 Block Blob 멀티파트 업로드를 제공한다.
 - **Google Cloud Storage 드라이버(`driver/gcs`) 및 STS Pull 어댑터(`internal/migrate/sts`)**: Google Cloud Go SDK 기반으로 `gcs`를 지원하며, ADC(`native`), 서비스 계정 JSON(`keyring`/`env`), `credentials_file` 인증, `CopierFrom` 서버사이드 복사, `ComposerFrom` 멀티파트 병합, V4 Signed URL을 제공한다. `OSS_GCP_PROJECT` 설정 시 Storage Transfer Service(`gcp-sts`) 기반 GCS 목적지 Pull 배치 이전을 자동 연동한다.
-- **최소 데이터 이동 동기화**: `AutoStrategy`(크기 → SHA-256 → 단일 파트 MD5 ETag → 멀티파트 ETag → 크기+수정 시각), `ETagStrategy`, `SizeModTimeStrategy`로 변경된 파일만 전송하고, 다운로드 시 임시 파일 검증 후 원자적 교체로 손상을 방지한다.
+- **최소 데이터 이동 동기화 및 공용 필터**: `AutoStrategy`(크기 → SHA-256 → MD5/ETag → 멀티파트 ETag → 크기+수정 시각), `ETagStrategy`, `SizeModTimeStrategy`로 변경된 파일만 전송하고, 공용 `ossfs.Filter`(`--include-prefix`, `--exclude-prefix`, `--include-suffix`, `--exclude-suffix`, `--include`, `--exclude`, `--key`, `--keys-file`)를 `oss sync`와 `oss migrate` 모두에서 지원한다. 포함 접두어 지정 시 서버사이드 `List(Prefix)` 조회를 최적화하고, `--delete` 사용 시 필터 범위 밖 파일·객체를 보호한다.
 - **무중계 우선 마이그레이션(`internal/migrate`)**: 동일 CSP `ServerSideCopy` → 원격 URL 직접 Pull(`URLPull`) → `ManagedTransferProvider`/`ManagedBatchProvider`(목적지 Pull 우선, 출발지 Push 차선, 소량 전송 임계치 자동 전환, 임시 매니페스트 CSV 자동 정리) → 디스크 무사용 `io.Pipe` 및 대용량 병렬 Range 멀티파트 `StreamingWorker` 순으로 전략을 선택한다. 단일 객체 키, `--include`/`--exclude` Glob 패턴, `--key`/`--keys-file` 명시적 키 목록 기반 부분 이전과 체크섬 이어받기, 사전 계획(`--dry-run`)을 지원한다.
 - **Bubbletea TUI(`internal/tui`)**: `oss tui`로 키보드 탐색, 필터링, 프로파일 전환(`p`), 안전한 삭제 확인(`d`), 런타임 언어 전환(`L`: `en` ↔ `ko`)을 지원한다.
 - **Cobra + Viper CLI(`cmd/oss`)**: YAML 설정 파일과 `OSS_*` 환경 변수 프로파일 관리(비밀키 마스킹), 조회, 복사, 삭제, 증분 동기화, 마이그레이션, TUI 실행을 제공한다.
@@ -122,9 +122,10 @@ printf '%s' '<SECRET_KEY>' | ./bin/oss auth set-secret r2-prod
 ./bin/oss cp oss://docs/hello.txt ./hello.txt
 ./bin/oss cp remote:docs/hello.txt remote:backup/hello.txt
 
-# 체크섬/ETag 기반 증분 디렉터리 동기화
+# 체크섬/ETag 기반 증분 디렉터리 동기화 (prefix/suffix/glob/keys 부분 필터 포함)
 ./bin/oss sync ./local-dir remote:backup --dry-run
 ./bin/oss sync ./local-dir remote:backup --strategy auto --delete
+./bin/oss sync ./local-dir remote:backup --include-prefix 2026/ --include-suffix .json --exclude-suffix .tmp.json
 
 # 삭제
 ./bin/oss rm docs/hello.txt
@@ -134,6 +135,7 @@ printf '%s' '<SECRET_KEY>' | ./bin/oss auth set-secret r2-prod
 ./bin/oss migrate aws-prod:src/ r2-prod:dst/ --dry-run
 ./bin/oss --lang ko migrate aws-prod:src/ r2-prod:dst/ --strategy auto
 ./bin/oss migrate minio:data/ rustfs:data/ --include '*.bin' --exclude '*.tmp' --part-concurrency 4
+./bin/oss migrate minio:data/ rustfs:data/ --include-prefix 2026/ --include-suffix .parquet --exclude-prefix 2026/tmp/
 ./bin/oss migrate minio: rustfs:archive/ --key data/a.json --keys-file keys.txt
 
 # Bubbletea 대화형 TUI 탐색기 (L 키로 실행 중 en ↔ ko 전환)

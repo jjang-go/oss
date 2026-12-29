@@ -19,6 +19,10 @@ func newMigrateCmd(opts *Options) *cobra.Command {
 		partSize        int64
 		includes        []string
 		excludes        []string
+		includePrefixes []string
+		excludePrefixes []string
+		includeSuffixes []string
+		excludeSuffixes []string
 		keys            []string
 		keysFile        string
 	)
@@ -103,9 +107,13 @@ func newMigrateCmd(opts *Options) *cobra.Command {
 				Concurrency:     concurrency,
 				PartConcurrency: partConcurrency,
 				Filter: migrate.FilterOptions{
-					Include: includes,
-					Exclude: excludes,
-					Keys:    allKeys,
+					Include:         includes,
+					Exclude:         excludes,
+					IncludePrefixes: includePrefixes,
+					ExcludePrefixes: excludePrefixes,
+					IncludeSuffixes: includeSuffixes,
+					ExcludeSuffixes: excludeSuffixes,
+					Keys:            allKeys,
 				},
 				DryRun: dryRun,
 				Force:  force,
@@ -147,6 +155,10 @@ func newMigrateCmd(opts *Options) *cobra.Command {
 	migrateCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")
 	migrateCmd.Flags().StringArrayVar(&includes, "include", nil, "Glob pattern to include (repeatable)")
 	migrateCmd.Flags().StringArrayVar(&excludes, "exclude", nil, "Glob pattern to exclude (repeatable, takes precedence)")
+	migrateCmd.Flags().StringArrayVar(&includePrefixes, "include-prefix", nil, "Literal prefix to include (repeatable, server-side List optimization)")
+	migrateCmd.Flags().StringArrayVar(&excludePrefixes, "exclude-prefix", nil, "Literal prefix to exclude (repeatable, takes precedence)")
+	migrateCmd.Flags().StringArrayVar(&includeSuffixes, "include-suffix", nil, "Literal suffix to include (repeatable)")
+	migrateCmd.Flags().StringArrayVar(&excludeSuffixes, "exclude-suffix", nil, "Literal suffix to exclude (repeatable, takes precedence)")
 	migrateCmd.Flags().StringArrayVar(&keys, "key", nil, "Explicit object key to migrate (repeatable)")
 	migrateCmd.Flags().StringVar(&keysFile, "keys-file", "", "Path to a newline-delimited list of object keys")
 	return migrateCmd

@@ -256,7 +256,7 @@ func (e *Engine) buildPlan(ctx context.Context, src, dst Endpoint, srcPrefix, ds
 		return nil, err
 	}
 
-	cf, err := compileFilter(opts.Filter)
+	cf, err := opts.Filter.Compile()
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +597,7 @@ func collectCandidates(
 	src, dst Endpoint,
 	srcPrefix, dstPrefix string,
 	filter FilterOptions,
-	cf *compiledFilter,
+	cf *ossfs.CompiledFilter,
 ) ([]TransferItem, string, string, map[string]ossfs.ObjectInfo, error) {
 	// 1. 명시적 키 목록이 지정된 경우 버킷 전체 순회를 피하고 Stat으로만 조회한다.
 	if filter.HasKeys() {
@@ -649,7 +649,11 @@ func collectCandidates(
 				return nil, "", "", nil, dErr
 			}
 			dstMap := make(map[string]ossfs.ObjectInfo, 1)
-			if !cf.Matches(base) {
+			matchTarget := base
+			if filter.HasPrefixes() {
+				matchTarget = cleanKey
+			}
+			if !cf.Matches(matchTarget) {
 				return nil, "", "", dstMap, nil
 			}
 			if dObj, statErr := dst.Store.Stat(ctx, dstKey); statErr == nil {
@@ -673,11 +677,11 @@ func collectCandidates(
 	if err != nil {
 		return nil, "", "", nil, err
 	}
-	srcMap, err := listAll(ctx, src.Store, srcClean)
+	srcMap, err := listByPrefixes(ctx, src.Store, cf.QueryPrefixes(srcClean))
 	if err != nil {
 		return nil, "", "", nil, err
 	}
-	dstMap, err := listAll(ctx, dst.Store, dstClean)
+	dstMap, err := listByPrefixes(ctx, dst.Store, cf.QueryPrefixes(dstClean))
 	if err != nil {
 		return nil, "", "", nil, err
 	}
@@ -784,6 +788,20 @@ func normalizeDirPrefix(prefix string) (string, error) {
 		clean += "/"
 	}
 	return clean, nil
+}
+
+func listByPrefixes(ctx context.Context, store ossfs.Store, prefixes []string) (map[string]ossfs.ObjectInfo, error) {
+	out := make(map[string]ossfs.ObjectInfo)
+	for _, p := range prefixes {
+		part, err := listAll(ctx, store, p)
+		if err != nil {
+			return nil, err
+		}
+		for k, obj := range part {
+			out[k] = obj
+		}
+	}
+	return out, nil
 }
 
 func listAll(ctx context.Context, store ossfs.Store, prefix string) (map[string]ossfs.ObjectInfo, error) {
