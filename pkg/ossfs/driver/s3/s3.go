@@ -22,7 +22,11 @@ import (
 	"github.com/jjang-go/oss/pkg/ossfs"
 )
 
-const maxDeleteBatchSize = 1000
+const (
+	maxDeleteBatchSize   = 1000
+	maxSingleCopySize    = int64(5) * 1024 * 1024 * 1024 // S3 CopyObject 단일 호출 한도 (5 GiB)
+	defaultCopyPartBytes = int64(64) * 1024 * 1024       // UploadPartCopy 기본 파트 크기 (64 MiB)
+)
 
 // Store는 AWS S3 / S3 호환 스토리지를 ossfs.Store, ServerSideCopier, BatchDeleter, Presigner로 구현한다.
 type Store struct {
@@ -414,7 +418,9 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// Copy는 S3 CopyObject로 데이터를 로컬로 받지 않고 서버 내부에서 복사한다(ServerSideCopier 구현).
+// Copy는 S3 서버 내부에서 객체를 복사한다(ServerSideCopier 구현).
+// 원본 크기가 5 GiB를 초과하면 CreateMultipartUpload → UploadPartCopy → CompleteMultipartUpload 경로로 자동 전환해
+// 대용량 객체도 로컬 중계 없이 복사한다.
 func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.CopyOptions) (ossfs.ObjectInfo, error) {
 	srcClean, err := ossfs.CleanKey(srcKey)
 	if err != nil {
@@ -430,6 +436,16 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.Copy
 		srcBucket = s.bucket
 	}
 	copySource := encodeCopySource(srcBucket, srcClean)
+
+	// 원본 크기를 확인해 5 GiB 초과 시 UploadPartCopy 멀티파트 서버사이드 복사를 수행한다.
+	if head, hErr := s.client.HeadObject(ctx, &awss3.HeadObjectInput{
+		Bucket: aws.String(srcBucket),
+		Key:    aws.String(srcClean),
+	}); hErr == nil {
+		if size := aws.ToInt64(head.ContentLength); size > maxSingleCopySize {
+			return s.copyMultipart(ctx, copySource, dstClean, size, opts)
+		}
+	}
 
 	in := &awss3.CopyObjectInput{
 		Bucket:     aws.String(s.bucket),
@@ -459,6 +475,88 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.Copy
 		Key:     dstClean,
 		ModTime: modTime,
 		ETag:    etag,
+	}, nil
+}
+
+func (s *Store) copyMultipart(ctx context.Context, copySource, dstKey string, totalSize int64, opts ossfs.CopyOptions) (ossfs.ObjectInfo, error) {
+	createIn := &awss3.CreateMultipartUploadInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(dstKey),
+	}
+	if opts.ReplaceMetadata {
+		createIn.Metadata = copyMetadata(opts.Metadata)
+		if opts.ContentType != "" {
+			createIn.ContentType = aws.String(opts.ContentType)
+		}
+	}
+	created, err := s.client.CreateMultipartUpload(ctx, createIn)
+	if err != nil {
+		return ossfs.ObjectInfo{}, mapS3Error(err, dstKey)
+	}
+	uploadID := aws.ToString(created.UploadId)
+
+	abortUpload := func() {
+		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		_, _ = s.client.AbortMultipartUpload(abortCtx, &awss3.AbortMultipartUploadInput{
+			Bucket:   aws.String(s.bucket),
+			Key:      aws.String(dstKey),
+			UploadId: aws.String(uploadID),
+		})
+	}
+
+	partBytes := defaultCopyPartBytes
+	if s.partSize > partBytes {
+		partBytes = s.partSize
+	}
+	completed := make([]types.CompletedPart, 0, (totalSize+partBytes-1)/partBytes)
+	var partNum int32 = 1
+	for start := int64(0); start < totalSize; start += partBytes {
+		end := start + partBytes - 1
+		if end >= totalSize {
+			end = totalSize - 1
+		}
+		upOut, upErr := s.client.UploadPartCopy(ctx, &awss3.UploadPartCopyInput{
+			Bucket:          aws.String(s.bucket),
+			Key:             aws.String(dstKey),
+			UploadId:        aws.String(uploadID),
+			CopySource:      aws.String(copySource),
+			CopySourceRange: aws.String(fmt.Sprintf("bytes=%d-%d", start, end)),
+			PartNumber:      aws.Int32(partNum),
+		})
+		if upErr != nil {
+			abortUpload()
+			return ossfs.ObjectInfo{}, mapS3Error(upErr, dstKey)
+		}
+		var etag *string
+		if upOut.CopyPartResult != nil {
+			etag = upOut.CopyPartResult.ETag
+		}
+		completed = append(completed, types.CompletedPart{
+			ETag:       etag,
+			PartNumber: aws.Int32(partNum),
+		})
+		partNum++
+	}
+
+	compOut, err := s.client.CompleteMultipartUpload(ctx, &awss3.CompleteMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(dstKey),
+		UploadId: aws.String(uploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{
+			Parts: completed,
+		},
+	})
+	if err != nil {
+		abortUpload()
+		return ossfs.ObjectInfo{}, mapS3Error(err, dstKey)
+	}
+	return ossfs.ObjectInfo{
+		Key:                dstKey,
+		Size:               totalSize,
+		ModTime:            time.Now().UTC(),
+		ETag:               ossfs.CleanETag(aws.ToString(compOut.ETag)),
+		MultipartPartCount: len(completed),
 	}, nil
 }
 

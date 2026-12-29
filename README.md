@@ -41,6 +41,11 @@ make build
 ```sh
 make vet
 make test-race
+
+# 실제 MinIO · RustFS Docker 통합 테스트
+make test-integration-up
+make test-integration
+make test-integration-down
 ```
 
 ## 사용 예시

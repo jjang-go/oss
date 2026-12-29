@@ -266,7 +266,7 @@ func (v *VFS) ListDir(ctx context.Context, relPath string) ([]EntryInfo, error) 
 	if err != nil {
 		return nil, err
 	}
-	dirPrefix := ""
+	dirPrefix := v.prefix
 	if dirKey != "" {
 		dirPrefix = dirKey + "/"
 	}
@@ -311,18 +311,13 @@ func (v *VFS) ListDir(ctx context.Context, relPath string) ([]EntryInfo, error) 
 
 	v.mu.Lock()
 	for vd := range v.virtualDirs {
-		if dirPrefix == "" {
-			if !strings.Contains(vd, "/") {
-				if _, ok := seen[vd]; !ok {
-					seen[vd] = EntryInfo{Name: vd, Key: vd, IsDir: true}
-				}
-			}
-		} else if strings.HasPrefix(vd, dirPrefix) {
-			rel := strings.TrimPrefix(vd, dirPrefix)
-			if rel != "" && !strings.Contains(rel, "/") {
-				if _, ok := seen[rel]; !ok {
-					seen[rel] = EntryInfo{Name: rel, Key: vd, IsDir: true}
-				}
+		if !strings.HasPrefix(vd, dirPrefix) {
+			continue
+		}
+		rel := strings.TrimPrefix(vd, dirPrefix)
+		if rel != "" && !strings.Contains(rel, "/") {
+			if _, ok := seen[rel]; !ok {
+				seen[rel] = EntryInfo{Name: rel, Key: vd, IsDir: true}
 			}
 		}
 	}
