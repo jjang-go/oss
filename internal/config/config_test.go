@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jjang-go/oss/internal/config"
+	"github.com/jjang-go/oss/internal/secret"
 )
 
 func TestLoadProfileEnvOverrideAndMasking(t *testing.T) {
@@ -65,5 +66,54 @@ profiles:
 	_, envProf, err := envCfg.ResolveProfile("")
 	if err != nil || envProf.Driver != "s3" || envProf.Bucket != "env-bucket" {
 		t.Fatalf("환경 변수 오버라이드 결과 불일치: prof=%+v err=%v", envProf, err)
+	}
+}
+
+func TestResolveSecretsNativeEnvAndKeyring(t *testing.T) {
+	// 1. native + aws_profile
+	native := config.ProfileConfig{
+		Driver:     "s3",
+		Bucket:     "prod",
+		AuthMode:   "native",
+		AWSProfile: "corp-sso",
+	}
+	dCfg := native.ToDriverConfig()
+	if dCfg.Auth.Mode != "native" || dCfg.Auth.Profile != "corp-sso" {
+		t.Fatalf("unexpected AuthConfig: %+v", dCfg.Auth)
+	}
+
+	// 2. *_env 및 secret_ref(keyring://)
+	t.Setenv("TEST_R2_AK", "r2-ak-value")
+	t.Setenv("TEST_R2_SK", "r2-sk-value")
+	mem := secret.NewMemoryStore()
+	if err := mem.Set("oss", "r2-kr", "r2-keyring-secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	envProf := config.ProfileConfig{
+		Driver:       "s3-compat",
+		Bucket:       "r2-bucket",
+		AuthMode:     "env",
+		AccessKeyEnv: "TEST_R2_AK",
+		SecretKeyEnv: "TEST_R2_SK",
+	}
+	resolvedEnv, err := envProf.ResolveSecrets(mem)
+	if err != nil || resolvedEnv.AccessKey != "r2-ak-value" || resolvedEnv.SecretKey != "r2-sk-value" {
+		t.Fatalf("env resolve failed: prof=%+v err=%v", resolvedEnv, err)
+	}
+	if envProf.SecretKey != "" {
+		t.Fatalf("ResolveSecrets must not mutate original profile")
+	}
+
+	krProf := config.ProfileConfig{
+		Driver:    "s3-compat",
+		Bucket:    "r2-bucket",
+		AuthMode:  "keyring",
+		AccessKey: "ak-kr",
+		SecretRef: "keyring://oss/r2-kr",
+	}
+	resolvedKr, err := krProf.ResolveSecrets(mem)
+	if err != nil || resolvedKr.SecretKey != "r2-keyring-secret" {
+		t.Fatalf("keyring resolve failed: prof=%+v err=%v", resolvedKr, err)
 	}
 }

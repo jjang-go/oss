@@ -41,7 +41,15 @@ func newMigrateCmd(opts *Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			sProf, err = sProf.ResolveSecrets(opts.SecretStore)
+			if err != nil {
+				return err
+			}
 			dName, dProf, err := cfg.ResolveProfile(dstName)
+			if err != nil {
+				return err
+			}
+			dProf, err = dProf.ResolveSecrets(opts.SecretStore)
 			if err != nil {
 				return err
 			}

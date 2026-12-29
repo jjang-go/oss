@@ -5,6 +5,10 @@
   "cli.profile.header.bucket": "Bucket",
   "cli.profile.header.region": "Region",
   "cli.profile.header.endpoint": "Endpoint",
+  "cli.profile.header.auth_mode": "Auth Mode",
+  "cli.profile.header.aws_profile": "AWS Profile",
+  "cli.profile.header.secret_ref": "Secret Ref",
+  "cli.profile.header.secret_key_env": "Secret Env",
   "cli.profile.header.access_key": "Access Key",
   "cli.profile.header.secret_key": "Secret Key",
   "cli.profile.header.session_token": "Session Token",
@@ -84,5 +88,8 @@
   "tui.status.cancelled": "Cancelled",
   "tui.status.lang_changed": "Language switched to {{.Lang}}",
   "tui.confirm_delete": "Delete {{.Key}}? [y/N]",
-  "tui.help": "j/k move  enter open  backspace up  / filter  p profile  r refresh  d delete  L lang  q quit"
+  "tui.help": "j/k move  enter open  backspace up  / filter  p profile  r refresh  d delete  L lang  q quit",
+  "cli.auth.saved": "Saved secret to {{.Ref}}",
+  "cli.auth.deleted": "Deleted secret from {{.Ref}}",
+  "cli.auth.check_ok": "Auth OK (profile: {{.Profile}}, mode: {{.Mode}})"
 }

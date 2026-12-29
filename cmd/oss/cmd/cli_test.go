@@ -10,6 +10,7 @@ import (
 
 	"github.com/jjang-go/oss/cmd/oss/cmd"
 	"github.com/jjang-go/oss/internal/config"
+	"github.com/jjang-go/oss/internal/secret"
 	"github.com/jjang-go/oss/pkg/ossfs"
 	"github.com/jjang-go/oss/pkg/ossfs/driver/memory"
 )
@@ -159,5 +160,61 @@ func TestCLIMigrateBetweenProfiles(t *testing.T) {
 	out, err = run("--lang", "ko", "migrate", "src:src/", "dst:dst/")
 	if err != nil || !strings.Contains(out, "건너뜀: 1건") {
 		t.Fatalf("migrate 2nd ko skip failed: out=%q err=%v", out, err)
+	}
+}
+
+func TestCLIAuthKeyringLifecycle(t *testing.T) {
+	secStore := secret.NewMemoryStore()
+	appCfg := &config.AppConfig{
+		DefaultProfile: "r2",
+		Profiles: map[string]config.ProfileConfig{
+			"r2": {
+				Driver:    "s3-compat",
+				Bucket:    "my-r2",
+				AuthMode:  "keyring",
+				AccessKey: "ak-r2",
+				SecretRef: "keyring://oss/r2",
+			},
+		},
+	}
+
+	run := func(stdin string, args ...string) (string, error) {
+		var buf bytes.Buffer
+		root := cmd.NewRootCmd(&cmd.Options{
+			SecretStore:  secStore,
+			ConfigLoader: func(_ string) (*config.AppConfig, error) { return appCfg, nil },
+		})
+		root.SetIn(strings.NewReader(stdin))
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		err := root.Execute()
+		return buf.String(), err
+	}
+
+	// 키체인에 값 저장 전 check는 실패해야 한다.
+	if _, err := run("", "auth", "check", "r2"); err == nil {
+		t.Fatalf("expected error before secret is stored")
+	}
+
+	// stdin으로 비밀값 저장 (출력에 원문 노출 금지)
+	out, err := run("super-r2-secret\n", "auth", "set-secret", "r2")
+	if err != nil || strings.Contains(out, "super-r2-secret") || !strings.Contains(out, "keyring://oss/r2") {
+		t.Fatalf("auth set-secret failed: out=%q err=%v", out, err)
+	}
+
+	// check 성공 (한국어 출력 확인)
+	out, err = run("", "--lang", "ko", "auth", "check", "r2")
+	if err != nil || strings.Contains(out, "super-r2-secret") || !strings.Contains(out, "인증 설정 확인 완료") {
+		t.Fatalf("auth check ko failed: out=%q err=%v", out, err)
+	}
+
+	// 삭제 후 다시 check 실패
+	out, err = run("", "auth", "delete-secret", "r2")
+	if err != nil || !strings.Contains(out, "Deleted secret") {
+		t.Fatalf("auth delete-secret failed: out=%q err=%v", out, err)
+	}
+	if _, err := run("", "auth", "check", "r2"); err == nil {
+		t.Fatalf("expected error after secret deletion")
 	}
 }

@@ -7,12 +7,26 @@ import (
 	"sync"
 )
 
+// AuthConfig는 CSP별 인증 방식과 자격 증명을 전달하는 공통 구조체다.
+type AuthConfig struct {
+	// Mode는 "native"(기본), "env", "keyring", "static" 중 하나다.
+	Mode string
+	// Profile은 AWS 공유 설정/SSO 프로파일(~/.aws/config) 등 CSP 네이티브 프로파일 이름이다.
+	Profile      string
+	AccessKey    string
+	SecretKey    string
+	SessionToken string
+	// Extra는 향후 GCP(credentials_file), Azure(sas_token) 등 CSP 전용 인증 옵션을 담는다.
+	Extra map[string]any
+}
+
 // DriverConfig는 드라이버 팩토리에 전달되는 공통 연결 설정이다.
 type DriverConfig struct {
 	Driver                 string
 	Bucket                 string
 	Region                 string
 	Endpoint               string
+	Auth                   AuthConfig
 	AccessKey              string
 	SecretKey              string
 	SessionToken           string
