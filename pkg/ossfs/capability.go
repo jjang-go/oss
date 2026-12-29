@@ -17,6 +17,7 @@ type CopyOptions struct {
 	// SourceBucket이 비어 있으면 현재 Store의 버킷 내부에서 복사한다.
 	SourceBucket string
 	ContentType  string
+	System       SystemMetadata
 	Metadata     map[string]string
 	// ReplaceMetadata가 true면 원본 메타데이터 대신 Metadata로 교체한다.
 	ReplaceMetadata bool
@@ -53,6 +54,7 @@ type CompletedPart struct {
 // MultipartInitOptions는 멀티파트 업로드 시작·완료 시 지정하는 객체 메타데이터다.
 type MultipartInitOptions struct {
 	ContentType    string
+	System         SystemMetadata
 	ChecksumSHA256 string
 	Metadata       map[string]string
 }
@@ -68,6 +70,7 @@ type MultipartUploader interface {
 // URLCopyOptions는 원격 URL 직접 복사(예: Azure Put Blob/Block From URL) 시 지정하는 메타데이터다.
 type URLCopyOptions struct {
 	ContentType    string
+	System         SystemMetadata
 	Size           int64
 	ChecksumSHA256 string
 	Metadata       map[string]string
@@ -76,6 +79,23 @@ type URLCopyOptions struct {
 // URLCopier는 스토리지 서버가 원격 URL에서 직접 데이터를 Pull하도록 요청하는 선택 기능이다.
 type URLCopier interface {
 	CopyFromURL(ctx context.Context, srcURL, dstKey string, opts URLCopyOptions) (ObjectInfo, error)
+}
+
+// MetadataUpdateOptions는 본문 재업로드 없이 객체의 시스템·사용자 메타데이터를 인플레이스로 갱신하는 옵션이다.
+type MetadataUpdateOptions struct {
+	System        SystemMetadata
+	ReplaceSystem bool
+	Metadata      map[string]string
+	// ReplaceMetadata가 true면 기존 사용자 메타데이터를 Metadata로 교체한다.
+	ReplaceMetadata bool
+	// DeleteKeys는 병합 모드에서 제거할 사용자 메타데이터 키 목록이다.
+	DeleteKeys []string
+}
+
+// MetadataUpdater는 객체 본문을 다시 올리지 않고 메타데이터를 제자리에서 갱신하는 선택 기능이다.
+// 내부 예약 키(oss-sha256)와 체크섬은 갱신 과정에서 보존돼야 한다.
+type MetadataUpdater interface {
+	UpdateMetadata(ctx context.Context, key string, opts MetadataUpdateOptions) (ObjectInfo, error)
 }
 
 // AsCapability는 store 또는 Unwrap() 체인 내부의 Store 중 T 인터페이스를 구현한 대상을 찾는다.
@@ -123,4 +143,9 @@ func AsMultipartUploader(store Store) (MultipartUploader, bool) {
 // AsURLCopier는 store 체인에서 URLCopier 구현을 찾아 반환한다.
 func AsURLCopier(store Store) (URLCopier, bool) {
 	return AsCapability[URLCopier](store)
+}
+
+// AsMetadataUpdater는 store 체인에서 MetadataUpdater 구현을 찾아 반환한다.
+func AsMetadataUpdater(store Store) (MetadataUpdater, bool) {
+	return AsCapability[MetadataUpdater](store)
 }

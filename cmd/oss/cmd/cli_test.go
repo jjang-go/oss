@@ -273,3 +273,82 @@ func TestCLIAuthKeyringLifecycle(t *testing.T) {
 	_, err = run("", "auth", "check", "r2")
 	require.Error(t, err)
 }
+
+func TestMetaGetSetAndStatCLI(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New(0)
+	_, err := mem.Put(ctx, "report.json", bytes.NewReader([]byte(`{"ok":true}`)), ossfs.PutOptions{
+		System: ossfs.SystemMetadata{
+			ContentType:  "application/json",
+			CacheControl: "max-age=60",
+		},
+		Metadata: map[string]string{
+			"app-env": "dev",
+			"legacy":  "remove-me",
+		},
+	})
+	require.NoError(t, err)
+
+	appCfg := &config.AppConfig{
+		DefaultProfile: "mem",
+		Profiles: map[string]config.ProfileConfig{
+			"mem": {Driver: "memory", Bucket: "b"},
+		},
+	}
+
+	run := func(args ...string) (string, error) {
+		var buf bytes.Buffer
+		root := cmd.NewRootCmd(&cmd.Options{
+			ConfigLoader: func(_ string) (*config.AppConfig, error) { return appCfg, nil },
+			StoreOpener:  func(_ context.Context, _ config.ProfileConfig) (ossfs.Store, error) { return mem, nil },
+		})
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		err := root.Execute()
+		return buf.String(), err
+	}
+
+	out, err := run("meta", "get", "report.json")
+	require.NoError(t, err)
+	assert.Contains(t, out, "[System Metadata]")
+	assert.Contains(t, out, "[User Metadata]")
+	assert.Contains(t, out, "app-env: dev")
+	assert.NotContains(t, out, "oss-sha256")
+
+	// 내부 예약 키 직접 수정은 차단해야 한다.
+	_, err = run("meta", "set", "report.json", "--meta", "oss-sha256=bad")
+	require.ErrorIs(t, err, ossfs.ErrMetadataInvalid)
+
+	out, err = run("--lang", "ko", "meta", "set", "report.json",
+		"--cache-control", "public, max-age=300",
+		"--meta", "app-env=prod",
+		"--meta", "note=한국어",
+		"--unset", "legacy",
+	)
+	require.NoError(t, err)
+	assert.Contains(t, out, "메타데이터 갱신 완료")
+	assert.Contains(t, out, "app-env: prod")
+	assert.Contains(t, out, "note: 한국어")
+	assert.NotContains(t, out, "legacy:")
+
+	// stat에서도 시스템/사용자 메타데이터가 보여야 한다.
+	statOut, err := run("stat", "report.json")
+	require.NoError(t, err)
+	assert.Contains(t, statOut, "Cache-Control: public, max-age=300")
+	assert.Contains(t, statOut, "app-env: prod")
+
+	// JSON 출력 확인
+	jsonOut, err := run("--json", "meta", "get", "report.json")
+	require.NoError(t, err)
+	assert.Contains(t, jsonOut, `"cacheControl": "public, max-age=300"`)
+	assert.Contains(t, jsonOut, `"app-env": "prod"`)
+
+	// replace로 사용자 메타데이터 전체 교체
+	_, err = run("meta", "set", "report.json", "--replace", "--meta", "only=one")
+	require.NoError(t, err)
+	after, err := mem.Stat(ctx, "report.json")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"only": "one"}, after.Metadata)
+	assert.Equal(t, "application/json", after.ContentType)
+}

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -204,9 +205,10 @@ func (s *Store) putSingle(ctx context.Context, key string, data []byte, opts oss
 		return ossfs.ObjectInfo{}, fmt.Errorf("%w: sha256 expected=%s actual=%s", ossfs.ErrChecksumMismatch, opts.ChecksumSHA256, shaHex)
 	}
 
-	meta := normalizeMetadata(opts.Metadata, shaHex)
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
+	meta := toGCSMetadata(opts.Metadata, shaHex)
 	w := s.bucket.Object(key).NewWriter(ctx)
-	w.ContentType = opts.ContentType
+	applyGCSWriterSystemHeaders(w, sys)
 	w.Metadata = meta
 	w.MD5 = md5Sum[:]
 
@@ -227,20 +229,23 @@ func (s *Store) putSingle(ctx context.Context, key string, data []byte, opts oss
 		}
 		return info, nil
 	}
-	return ossfs.ObjectInfo{
-		Key:         key,
-		Size:        int64(len(data)),
-		ModTime:     time.Now().UTC(),
-		ContentType: opts.ContentType,
-		Metadata:    meta,
-		Checksums:   ossfs.Checksums{MD5: md5Hex, SHA256: shaHex},
-	}, nil
+	userMeta, _ := fromGCSMetadata(meta)
+	info := ossfs.ObjectInfo{
+		Key:       key,
+		Size:      int64(len(data)),
+		ModTime:   time.Now().UTC(),
+		Metadata:  userMeta,
+		Checksums: ossfs.Checksums{MD5: md5Hex, SHA256: shaHex},
+	}
+	info.ApplySystemMetadata(sys)
+	return info, nil
 }
 
 func (s *Store) putStreaming(ctx context.Context, key string, r io.Reader, partSize int64, opts ossfs.PutOptions) (ossfs.ObjectInfo, error) {
-	meta := normalizeMetadata(opts.Metadata, opts.ChecksumSHA256)
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
+	meta := toGCSMetadata(opts.Metadata, opts.ChecksumSHA256)
 	w := s.bucket.Object(key).NewWriter(ctx)
-	w.ContentType = opts.ContentType
+	applyGCSWriterSystemHeaders(w, sys)
 	w.Metadata = meta
 	w.ChunkSize = alignChunkSize(partSize)
 	if opts.ContentMD5 != "" {
@@ -282,14 +287,16 @@ func (s *Store) putStreaming(ctx context.Context, key string, r io.Reader, partS
 		}
 		return info, nil
 	}
-	return ossfs.ObjectInfo{
-		Key:         key,
-		Size:        written,
-		ModTime:     time.Now().UTC(),
-		ContentType: opts.ContentType,
-		Metadata:    meta,
-		Checksums:   ossfs.Checksums{MD5: md5Hex, SHA256: shaHex},
-	}, nil
+	userMeta, _ := fromGCSMetadata(meta)
+	info := ossfs.ObjectInfo{
+		Key:       key,
+		Size:      written,
+		ModTime:   time.Now().UTC(),
+		Metadata:  userMeta,
+		Checksums: ossfs.Checksums{MD5: md5Hex, SHA256: shaHex},
+	}
+	info.ApplySystemMetadata(sys)
+	return info, nil
 }
 
 // Delete는 단일 객체를 삭제한다. 이미 없는 객체(404)는 멱등(nil) 처리한다.
@@ -334,16 +341,67 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.Copy
 
 	srcObj := s.client.Bucket(srcBucket).Object(srcClean)
 	copier := s.bucket.Object(dstClean).CopierFrom(srcObj)
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 	if opts.ReplaceMetadata {
-		copier.Metadata = normalizeMetadata(opts.Metadata, "")
+		copier.Metadata = toGCSMetadata(opts.Metadata, "")
 	}
-	if opts.ContentType != "" {
-		copier.ContentType = opts.ContentType
-	}
+	applyGCSCopierSystemHeaders(copier, sys)
 
 	attrs, err := copier.Run(ctx)
 	if err != nil {
 		return ossfs.ObjectInfo{}, mapGCSError(err, dstClean)
+	}
+	return attrsToInfo(attrs), nil
+}
+
+// UpdateMetadata는 ObjectHandle.Update로 본문 재업로드 없이 메타데이터를 갱신한다(MetadataUpdater 구현).
+// 내부 oss-sha256 체크섬은 보존하고 모든 사용자 키가 지워진 경우 빈 맵을 보내 삭제를 반영한다.
+func (s *Store) UpdateMetadata(ctx context.Context, key string, opts ossfs.MetadataUpdateOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	cur, err := s.Stat(ctx, clean)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	newSys := ossfs.MergeSystemMetadata(cur.SystemMetadata(), opts.System, opts.ReplaceSystem)
+	newUser := ossfs.MergeUserMetadata(cur.Metadata, opts.Metadata, opts.DeleteKeys, opts.ReplaceMetadata)
+	rawMeta := toGCSMetadata(newUser, cur.Checksums.SHA256)
+	if rawMeta == nil {
+		rawMeta = map[string]string{}
+	}
+
+	// GCS Objects.Patch는 metadata 맵을 병합(merge)하므로 제거되는 키가 있으면
+	// 본문 재업로드 없이 단일 호출로 원자적 교체하는 서버사이드 자기 복사(CopierFrom)를 사용한다.
+	hasRemovedKey := false
+	for k := range cur.Metadata {
+		if _, keep := newUser[k]; !keep {
+			hasRemovedKey = true
+			break
+		}
+	}
+	if hasRemovedKey {
+		copier := s.bucket.Object(clean).CopierFrom(s.bucket.Object(clean))
+		applyGCSCopierSystemHeaders(copier, newSys)
+		copier.Metadata = rawMeta
+		attrs, err := copier.Run(ctx)
+		if err != nil {
+			return ossfs.ObjectInfo{}, mapGCSError(err, clean)
+		}
+		return attrsToInfo(attrs), nil
+	}
+
+	attrs, err := s.bucket.Object(clean).Update(ctx, storage.ObjectAttrsToUpdate{
+		ContentType:        newSys.ContentType,
+		CacheControl:       newSys.CacheControl,
+		ContentDisposition: newSys.ContentDisposition,
+		ContentEncoding:    newSys.ContentEncoding,
+		ContentLanguage:    newSys.ContentLanguage,
+		Metadata:           rawMeta,
+	})
+	if err != nil {
+		return ossfs.ObjectInfo{}, mapGCSError(err, clean)
 	}
 	return attrsToInfo(attrs), nil
 }
@@ -433,13 +491,12 @@ func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, par
 	sess := s.uploads[uploadID]
 	s.mu.Unlock()
 
-	contentType := opts.ContentType
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 	checksumSHA := opts.ChecksumSHA256
 	meta := opts.Metadata
 	if sess != nil {
-		if contentType == "" {
-			contentType = sess.opts.ContentType
-		}
+		sessSys := ossfs.ResolveSystemMetadata(sess.opts.ContentType, sess.opts.System)
+		sys = ossfs.MergeSystemMetadata(sessSys, sys, false)
 		if checksumSHA == "" {
 			checksumSHA = sess.opts.ChecksumSHA256
 		}
@@ -489,8 +546,8 @@ func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, par
 		finalHandles[i] = s.bucket.Object(k)
 	}
 	composer := s.bucket.Object(clean).ComposerFrom(finalHandles...)
-	composer.ContentType = contentType
-	composer.Metadata = normalizeMetadata(meta, checksumSHA)
+	applyGCSComposerSystemHeaders(composer, sys)
+	composer.Metadata = toGCSMetadata(meta, checksumSHA)
 
 	attrs, err := composer.Run(ctx)
 	if err != nil {
@@ -607,7 +664,7 @@ func attrsToInfo(attrs *storage.ObjectAttrs) ossfs.ObjectInfo {
 	if attrs == nil {
 		return ossfs.ObjectInfo{}
 	}
-	meta := normalizeMetadata(attrs.Metadata, "")
+	meta, internalSHA := fromGCSMetadata(attrs.Metadata)
 	var cs ossfs.Checksums
 	if len(attrs.MD5) > 0 {
 		cs.MD5 = hex.EncodeToString(attrs.MD5)
@@ -617,37 +674,124 @@ func attrsToInfo(attrs *storage.ObjectAttrs) ossfs.ObjectInfo {
 		binary.BigEndian.PutUint32(b[:], attrs.CRC32C)
 		cs.CRC32C = hex.EncodeToString(b[:])
 	}
-	if sha := meta[ossfs.MetaKeySHA256]; sha != "" {
-		cs.SHA256 = strings.ToLower(strings.TrimSpace(sha))
+	if internalSHA != "" {
+		cs.SHA256 = strings.ToLower(strings.TrimSpace(internalSHA))
 	}
-	return ossfs.ObjectInfo{
+	versionID := ""
+	if attrs.Generation > 0 {
+		versionID = strconv.FormatInt(attrs.Generation, 10)
+	}
+	encryption := ""
+	if attrs.KMSKeyName != "" {
+		encryption = "KMS:" + attrs.KMSKeyName
+	} else if attrs.CustomerKeySHA256 != "" {
+		encryption = "CSEK:" + attrs.CustomerKeySHA256
+	}
+	info := ossfs.ObjectInfo{
 		Key:          attrs.Name,
 		Size:         attrs.Size,
 		ModTime:      attrs.Updated,
 		ETag:         ossfs.CleanETag(attrs.Etag),
-		ContentType:  attrs.ContentType,
 		Metadata:     meta,
 		StorageClass: attrs.StorageClass,
+		VersionID:    versionID,
+		Encryption:   encryption,
 		Checksums:    cs,
+	}
+	info.ApplySystemMetadata(ossfs.SystemMetadata{
+		ContentType:        attrs.ContentType,
+		CacheControl:       attrs.CacheControl,
+		ContentDisposition: attrs.ContentDisposition,
+		ContentEncoding:    attrs.ContentEncoding,
+		ContentLanguage:    attrs.ContentLanguage,
+	})
+	return info
+}
+
+func applyGCSWriterSystemHeaders(w *storage.Writer, sys ossfs.SystemMetadata) {
+	if sys.ContentType != "" {
+		w.ContentType = sys.ContentType
+	}
+	if sys.CacheControl != "" {
+		w.CacheControl = sys.CacheControl
+	}
+	if sys.ContentDisposition != "" {
+		w.ContentDisposition = sys.ContentDisposition
+	}
+	if sys.ContentEncoding != "" {
+		w.ContentEncoding = sys.ContentEncoding
+	}
+	if sys.ContentLanguage != "" {
+		w.ContentLanguage = sys.ContentLanguage
 	}
 }
 
-func normalizeMetadata(src map[string]string, sha256Hex string) map[string]string {
-	if len(src) == 0 && sha256Hex == "" {
+func applyGCSCopierSystemHeaders(c *storage.Copier, sys ossfs.SystemMetadata) {
+	if sys.ContentType != "" {
+		c.ContentType = sys.ContentType
+	}
+	if sys.CacheControl != "" {
+		c.CacheControl = sys.CacheControl
+	}
+	if sys.ContentDisposition != "" {
+		c.ContentDisposition = sys.ContentDisposition
+	}
+	if sys.ContentEncoding != "" {
+		c.ContentEncoding = sys.ContentEncoding
+	}
+	if sys.ContentLanguage != "" {
+		c.ContentLanguage = sys.ContentLanguage
+	}
+}
+
+func applyGCSComposerSystemHeaders(c *storage.Composer, sys ossfs.SystemMetadata) {
+	if sys.ContentType != "" {
+		c.ContentType = sys.ContentType
+	}
+	if sys.CacheControl != "" {
+		c.CacheControl = sys.CacheControl
+	}
+	if sys.ContentDisposition != "" {
+		c.ContentDisposition = sys.ContentDisposition
+	}
+	if sys.ContentEncoding != "" {
+		c.ContentEncoding = sys.ContentEncoding
+	}
+	if sys.ContentLanguage != "" {
+		c.ContentLanguage = sys.ContentLanguage
+	}
+}
+
+// toGCSMetadata는 GCS가 네이티브 UTF-8을 지원하므로 값은 원문 유지하고 내부 예약 키만 분리·기록한다.
+func toGCSMetadata(src map[string]string, sha256Hex string) map[string]string {
+	filtered := ossfs.FilterUserMetadata(src)
+	if len(filtered) == 0 && sha256Hex == "" {
 		return nil
 	}
-	dst := make(map[string]string, len(src)+1)
-	for k, v := range src {
-		norm := strings.ToLower(strings.TrimSpace(k))
-		if norm == "" {
-			continue
-		}
-		dst[norm] = v
+	dst := make(map[string]string, len(filtered)+1)
+	for k, v := range filtered {
+		dst[k] = v
 	}
 	if sha256Hex != "" {
 		dst[ossfs.MetaKeySHA256] = strings.ToLower(strings.TrimSpace(sha256Hex))
 	}
 	return dst
+}
+
+func fromGCSMetadata(raw map[string]string) (map[string]string, string) {
+	if len(raw) == 0 {
+		return nil, ""
+	}
+	decoded := make(map[string]string, len(raw))
+	for k, v := range raw {
+		decoded[strings.ToLower(strings.TrimSpace(k))] = ossfs.DecodeMetadataValue(v)
+	}
+	user, internal := ossfs.SplitMetadata(decoded)
+	var sha string
+	if internal != nil {
+		sha = strings.ToLower(strings.TrimSpace(internal[ossfs.MetaKeySHA256]))
+	}
+	return user, sha
 }
 
 func alignChunkSize(requested int64) int {

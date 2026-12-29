@@ -1,4 +1,4 @@
-# 기능 명세: Phase 9 대용량 단일 파일 이어받기·이어올리기(Resume)
+# 기능 명세: Phase 10 대용량 단일 파일 이어받기·이어올리기(Resume)
 
 - 상태: 계획
 - 작성일: 2026-12-29
@@ -57,15 +57,15 @@
 
 ## 가정
 
-- Phase 8 PR 병합 후 단독 브랜치·단독 PR로 구현한다.
+- Phase 9 PR 병합 후 단독 브랜치·단독 PR로 구현한다.
 - 체크포인트 파일은 사용자 로컬 캐시 디렉터리(또는 대상 파일 옆 `.oss-resume-*`)에 저장한다.
 
 ## 비목표
 
-- 이미 커밋 완료된 객체의 내부 수정분만 올리는 블록·파트 델타 업로드(Phase 10 단독 PR).
+- 이미 커밋 완료된 객체의 내부 수정분만 올리는 블록·파트 델타 업로드(Phase 11 단독 PR).
 
 ## 변경 범위
 
-- **수정해도 되는 곳:** `pkg/ossfs/`(선택 인터페이스 `ListParts`, 다운로드 이어받기, 업로드 체크포인트), `pkg/ossfs/driver/{memory,s3,azblob,gcs}/`, `cmd/oss/`, `test/integration/`, `ARCHITECTURE.md`, `README.md`, `docs/ROADMAP.md`, `docs/specs/phase9-resumable-transfer.md`
+- **수정해도 되는 곳:** `pkg/ossfs/`(선택 인터페이스 `ListParts`, 다운로드 이어받기, 업로드 체크포인트), `pkg/ossfs/driver/{memory,s3,azblob,gcs}/`, `cmd/oss/`, `test/integration/`, `ARCHITECTURE.md`, `README.md`, `docs/ROADMAP.md`, `docs/specs/phase10-resumable-transfer.md`
 - **건드리면 안 되는 곳:** `pkg/ossfs` 루트 패키지의 표준 라이브러리 단독 의존성, `docs/local/`
 - **종료 조건:** `go vet ./...`, `go test -race ./...`, 3개 OS 크로스 빌드, 4종 Docker 통합 테스트 통과

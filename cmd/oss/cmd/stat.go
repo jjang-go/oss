@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -45,6 +46,30 @@ func newStatCmd(opts *Options) *cobra.Command {
 			if info.ContentType != "" {
 				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.type"), info.ContentType)
 			}
+			if info.CacheControl != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.cache_control"), info.CacheControl)
+			}
+			if info.ContentDisposition != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.content_disposition"), info.ContentDisposition)
+			}
+			if info.ContentEncoding != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.content_encoding"), info.ContentEncoding)
+			}
+			if info.ContentLanguage != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.content_language"), info.ContentLanguage)
+			}
+			if info.Expires != nil {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.expires"), info.Expires.UTC().Format(time.RFC3339))
+			}
+			if info.StorageClass != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.storage_class"), info.StorageClass)
+			}
+			if info.VersionID != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.version_id"), info.VersionID)
+			}
+			if info.Encryption != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.encryption"), info.Encryption)
+			}
 			if info.Checksums.MD5 != "" {
 				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.stat.md5"), info.Checksums.MD5)
 			}
@@ -56,6 +81,17 @@ func newStatCmd(opts *Options) *cobra.Command {
 			}
 			if info.MultipartPartCount > 1 {
 				_, _ = fmt.Fprintf(out, "%s: %d\n", loc.T("cli.stat.parts"), info.MultipartPartCount)
+			}
+			if len(info.Metadata) > 0 {
+				_, _ = fmt.Fprintf(out, "%s:\n", loc.T("cli.stat.metadata"))
+				keys := make([]string, 0, len(info.Metadata))
+				for k := range info.Metadata {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					_, _ = fmt.Fprintf(out, "  %s: %s\n", k, info.Metadata[k])
+				}
 			}
 			return nil
 		},

@@ -105,21 +105,32 @@ func TestAzBlobMetadataAndBlockIDEncoding(t *testing.T) {
 	sha := strings.Repeat("a", 64)
 	azMeta := toAzureMetadata(map[string]string{
 		"Custom-Key": "val",
+		"Note":       "한국어-메타",
 	}, sha)
 	require.NotNil(t, azMeta["oss_sha256"])
-	require.NotNil(t, azMeta["custom_key"])
+	require.NotNil(t, azMeta["ossk_custom_hkey"])
+	require.NotNil(t, azMeta["note"])
 	assert.Equal(t, sha, *azMeta["oss_sha256"])
-	assert.Equal(t, "val", *azMeta["custom_key"])
+	assert.Equal(t, "val", *azMeta["ossk_custom_hkey"])
+	assert.True(t, strings.HasPrefix(*azMeta["note"], "oss-utf8:"))
 
-	// Azure HTTP 헤더 정규화로 대문자가 섞여 내려와도 복원돼야 한다.
+	// Azure HTTP 헤더 정규화로 대문자가 섞여 내려와도 복원되고 oss-sha256은 사용자 맵에서 분리돼야 한다.
 	vSHA := sha
 	vOther := "hello"
-	got := fromAzureMetadata(map[string]*string{
-		"Oss_sha256": &vSHA,
-		"Other_key":  &vOther,
+	vCustom := "val"
+	vNote := *azMeta["note"]
+	gotUser, gotSHA := fromAzureMetadata(map[string]*string{
+		"Oss_sha256":       &vSHA,
+		"Other_key":        &vOther,
+		"Ossk_custom_hkey": &vCustom,
+		"Note":             &vNote,
 	})
-	assert.Equal(t, sha, got[ossfs.MetaKeySHA256])
-	assert.Equal(t, "hello", got["other_key"])
+	assert.Equal(t, sha, gotSHA)
+	_, leaked := gotUser[ossfs.MetaKeySHA256]
+	assert.False(t, leaked)
+	assert.Equal(t, "hello", gotUser["other_key"])
+	assert.Equal(t, "val", gotUser["custom-key"])
+	assert.Equal(t, "한국어-메타", gotUser["note"])
 
 	// 동일 블롭 내 모든 Block ID의 디코딩 바이트 길이가 동일해야 한다.
 	id1 := makeBlockID("deadbeef", 1)

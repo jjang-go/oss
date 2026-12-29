@@ -28,9 +28,11 @@ type storedObject struct {
 	data               []byte
 	modTime            time.Time
 	etag               string
-	contentType        string
+	system             ossfs.SystemMetadata
 	checksums          ossfs.Checksums
 	metadata           map[string]string
+	versionID          string
+	encryption         string
 	multipartPartCount int
 }
 
@@ -82,7 +84,13 @@ func (s *Store) SetRawObject(key string, data []byte, info ossfs.ObjectInfo) err
 	cp := make([]byte, len(data))
 	copy(cp, data)
 
-	meta := copyMap(info.Metadata)
+	userMeta, internalMeta := ossfs.SplitMetadata(info.Metadata)
+	cs := info.Checksums
+	if cs.SHA256 == "" {
+		if v := internalMeta[ossfs.MetaKeySHA256]; v != "" {
+			cs.SHA256 = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
 	modTime := info.ModTime
 	if modTime.IsZero() {
 		modTime = time.Now().UTC()
@@ -94,9 +102,11 @@ func (s *Store) SetRawObject(key string, data []byte, info ossfs.ObjectInfo) err
 		data:               cp,
 		modTime:            modTime,
 		etag:               ossfs.CleanETag(info.ETag),
-		contentType:        info.ContentType,
-		checksums:          info.Checksums,
-		metadata:           meta,
+		system:             info.SystemMetadata(),
+		checksums:          cs,
+		metadata:           userMeta,
+		versionID:          info.VersionID,
+		encryption:         info.Encryption,
 		multipartPartCount: info.MultipartPartCount,
 	}
 	return nil
@@ -121,17 +131,20 @@ func (s *Store) CorruptData(key string, data []byte) error {
 }
 
 func (s *Store) toInfo(key string, obj *storedObject) ossfs.ObjectInfo {
-	return ossfs.ObjectInfo{
+	info := ossfs.ObjectInfo{
 		Key:                key,
 		Size:               int64(len(obj.data)),
 		ModTime:            obj.modTime,
 		ETag:               obj.etag,
-		ContentType:        obj.contentType,
 		Checksums:          obj.checksums,
 		Metadata:           copyMap(obj.metadata),
 		StorageClass:       "STANDARD",
+		VersionID:          obj.versionID,
+		Encryption:         obj.encryption,
 		MultipartPartCount: obj.multipartPartCount,
 	}
+	info.ApplySystemMetadata(obj.system)
+	return info
 }
 
 // Stat은 객체 메타데이터를 반환한다.
@@ -307,24 +320,19 @@ func (s *Store) Put(_ context.Context, key string, r io.Reader, opts ossfs.PutOp
 		return ossfs.ObjectInfo{}, err
 	}
 
-	meta := copyMap(opts.Metadata)
-	if opts.ChecksumSHA256 != "" {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
-		meta[ossfs.MetaKeySHA256] = strings.ToLower(strings.TrimSpace(opts.ChecksumSHA256))
-	}
+	userMeta := ossfs.FilterUserMetadata(opts.Metadata)
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 
 	obj := &storedObject{
-		data:        data,
-		modTime:     time.Now().UTC(),
-		etag:        etag,
-		contentType: opts.ContentType,
+		data:    data,
+		modTime: time.Now().UTC(),
+		etag:    etag,
+		system:  sys,
 		checksums: ossfs.Checksums{
 			MD5:    md5Hex,
 			SHA256: shaHex,
 		},
-		metadata:           meta,
+		metadata:           userMeta,
 		multipartPartCount: partCount,
 	}
 
@@ -370,32 +378,50 @@ func (s *Store) Copy(_ context.Context, srcKey, dstKey string, opts ossfs.CopyOp
 
 	meta := copyMap(src.metadata)
 	if opts.ReplaceMetadata {
-		meta = copyMap(opts.Metadata)
+		meta = ossfs.FilterUserMetadata(opts.Metadata)
 	} else if len(opts.Metadata) > 0 {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
-		for k, v := range opts.Metadata {
-			meta[k] = v
-		}
+		meta = ossfs.MergeUserMetadata(meta, opts.Metadata, nil, false)
 	}
 
-	ct := src.contentType
-	if opts.ContentType != "" {
-		ct = opts.ContentType
+	sys := src.system.Clone()
+	patchSys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
+	if opts.ReplaceMetadata {
+		sys = patchSys
+	} else if !patchSys.IsZero() {
+		sys = ossfs.MergeSystemMetadata(sys, patchSys, false)
 	}
 
 	dst := &storedObject{
 		data:               dataCopy,
 		modTime:            time.Now().UTC(),
 		etag:               src.etag,
-		contentType:        ct,
+		system:             sys,
 		checksums:          src.checksums,
 		metadata:           meta,
+		versionID:          src.versionID,
+		encryption:         src.encryption,
 		multipartPartCount: src.multipartPartCount,
 	}
 	s.objects[dstClean] = dst
 	return s.toInfo(dstClean, dst), nil
+}
+
+// UpdateMetadata는 본문과 체크섬을 보존한 채 시스템·사용자 메타데이터를 갱신한다(MetadataUpdater 구현).
+func (s *Store) UpdateMetadata(_ context.Context, key string, opts ossfs.MetadataUpdateOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	obj, ok := s.objects[clean]
+	if !ok {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: %s", ossfs.ErrNotFound, clean)
+	}
+	obj.system = ossfs.MergeSystemMetadata(obj.system, opts.System, opts.ReplaceSystem)
+	obj.metadata = ossfs.MergeUserMetadata(obj.metadata, opts.Metadata, opts.DeleteKeys, opts.ReplaceMetadata)
+	obj.modTime = time.Now().UTC()
+	return s.toInfo(clean, obj), nil
 }
 
 // DeleteBatch는 여러 객체를 한 번에 삭제한다(BatchDeleter 구현).
@@ -428,8 +454,9 @@ func (s *Store) CreateMultipart(_ context.Context, key string, opts ossfs.Multip
 		key: clean,
 		opts: ossfs.MultipartInitOptions{
 			ContentType:    opts.ContentType,
+			System:         opts.System.Clone(),
 			ChecksumSHA256: opts.ChecksumSHA256,
-			Metadata:       copyMap(opts.Metadata),
+			Metadata:       ossfs.FilterUserMetadata(opts.Metadata),
 		},
 		parts: make(map[int]pendingMultipartPart),
 	}
@@ -528,32 +555,16 @@ func (s *Store) CompleteMultipart(_ context.Context, key, uploadID string, parts
 		etag = fmt.Sprintf("%s-%d", hex.EncodeToString(combinedMD5.Sum(nil)), len(sorted))
 	}
 
-	meta := copyMap(sess.opts.Metadata)
-	if len(opts.Metadata) > 0 {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
-		for k, v := range opts.Metadata {
-			meta[k] = v
-		}
-	}
-	if expectedSHA != "" {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
-		meta[ossfs.MetaKeySHA256] = strings.ToLower(strings.TrimSpace(expectedSHA))
-	}
-
-	ct := opts.ContentType
-	if ct == "" {
-		ct = sess.opts.ContentType
-	}
+	meta := ossfs.MergeUserMetadata(sess.opts.Metadata, opts.Metadata, nil, false)
+	sessSys := ossfs.ResolveSystemMetadata(sess.opts.ContentType, sess.opts.System)
+	optSys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
+	sys := ossfs.MergeSystemMetadata(sessSys, optSys, false)
 
 	obj := &storedObject{
-		data:        data,
-		modTime:     time.Now().UTC(),
-		etag:        etag,
-		contentType: ct,
+		data:    data,
+		modTime: time.Now().UTC(),
+		etag:    etag,
+		system:  sys,
 		checksums: ossfs.Checksums{
 			MD5:    md5Hex,
 			SHA256: shaHex,

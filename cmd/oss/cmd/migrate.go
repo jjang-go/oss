@@ -7,11 +7,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jjang-go/oss/internal/migrate"
+	"github.com/jjang-go/oss/pkg/ossfs"
 )
 
 func newMigrateCmd(opts *Options) *cobra.Command {
 	var (
 		strategy        string
+		metadataMode    string
 		dryRun          bool
 		force           bool
 		concurrency     int
@@ -101,8 +103,14 @@ func newMigrateCmd(opts *Options) *cobra.Command {
 				allKeys = append(allKeys, fileKeys...)
 			}
 
+			metaMode, err := ossfs.ParseMetadataMode(metadataMode)
+			if err != nil {
+				return err
+			}
+
 			mOpts := migrate.Options{
 				StrategyName:    strategy,
+				MetadataMode:    metaMode,
 				PartSize:        partSize * 1024 * 1024,
 				Concurrency:     concurrency,
 				PartConcurrency: partConcurrency,
@@ -148,6 +156,7 @@ func newMigrateCmd(opts *Options) *cobra.Command {
 	}
 
 	migrateCmd.Flags().StringVar(&strategy, "strategy", "auto", "Migration strategy (auto, server-side, url-pull, managed, stream)")
+	migrateCmd.Flags().StringVar(&metadataMode, "metadata-mode", string(ossfs.MetadataModeBestEffort), "Cross-CSP metadata handling mode (best-effort, strict, skip)")
 	migrateCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print migration plan without transferring data")
 	migrateCmd.Flags().BoolVar(&force, "force", false, "Skip checksum comparison and migrate all objects")
 	migrateCmd.Flags().IntVar(&concurrency, "concurrency", 4, "Parallel object worker count")

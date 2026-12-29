@@ -54,6 +54,7 @@ type MigrateRequest struct {
 	DstProfile      string   `json:"dstProfile"`
 	DstPrefix       string   `json:"dstPrefix"`
 	Strategy        string   `json:"strategy"`
+	MetadataMode    string   `json:"metadataMode,omitempty"`
 	DryRun          bool     `json:"dryRun"`
 	Force           bool     `json:"force"`
 	Concurrency     int      `json:"concurrency"`
@@ -271,6 +272,20 @@ func (s *Service) CopyObject(ctx context.Context, profile, srcKey, dstKey string
 	return copier.Copy(ctx, srcKey, dstKey, ossfs.CopyOptions{})
 }
 
+// UpdateObjectMetadata는 본문 재업로드 없이 객체의 시스템·사용자 메타데이터를 갱신한다.
+func (s *Service) UpdateObjectMetadata(ctx context.Context, profile, key string, opts ossfs.MetadataUpdateOptions) (ossfs.ObjectInfo, error) {
+	store, _, err := s.openProfile(ctx, profile)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	defer store.Close()
+	updater, ok := ossfs.AsMetadataUpdater(store)
+	if !ok {
+		return ossfs.ObjectInfo{}, fmt.Errorf("%w: MetadataUpdater", ossfs.ErrNotSupported)
+	}
+	return updater.UpdateMetadata(ctx, key, opts)
+}
+
 // StartMigration은 마이그레이션 작업을 비동기로 시작하고 즉시 JobInfo를 반환한다.
 func (s *Service) StartMigration(ctx context.Context, req MigrateRequest) (JobInfo, error) {
 	srcStore, srcProf, err := s.openProfile(ctx, req.SrcProfile)
@@ -308,6 +323,13 @@ func (s *Service) StartMigration(ctx context.Context, req MigrateRequest) (JobIn
 		return JobInfo{}, err
 	}
 
+	metaMode, err := ossfs.ParseMetadataMode(req.MetadataMode)
+	if err != nil {
+		_ = srcStore.Close()
+		_ = dstStore.Close()
+		return JobInfo{}, err
+	}
+
 	id := newJobID()
 	job := JobInfo{
 		ID:                 id,
@@ -332,6 +354,7 @@ func (s *Service) StartMigration(ctx context.Context, req MigrateRequest) (JobIn
 
 		mOpts := migrate.Options{
 			StrategyName:    req.Strategy,
+			MetadataMode:    metaMode,
 			PartSize:        req.PartSizeMB * 1024 * 1024,
 			Concurrency:     req.Concurrency,
 			PartConcurrency: req.PartConcurrency,

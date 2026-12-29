@@ -1,4 +1,4 @@
-# 기능 명세: Phase 10 블록·파트 델타 업로드
+# 기능 명세: Phase 11 블록·파트 델타 업로드
 
 - 상태: 계획
 - 작성일: 2026-12-29
@@ -69,7 +69,7 @@
 
 ## 가정
 
-- Phase 9 PR 병합 후 단독 브랜치·단독 PR로 구현한다.
+- Phase 10 PR 병합 후 단독 브랜치·단독 PR로 구현한다.
 - S3·GCS 청크 해시 인덱스는 별도 외부 DB 없이 객체 메타데이터 또는 경량 로컬/원격 인덱스 사이드카로 저장한다.
 
 ## 비목표
@@ -79,6 +79,6 @@
 
 ## 변경 범위
 
-- **수정해도 되는 곳:** `pkg/ossfs/`(`DeltaUploader` 선택 인터페이스·청크 인덱스), `pkg/ossfs/driver/{memory,s3,azblob,gcs}/`, `cmd/oss/`, `test/integration/`, `ARCHITECTURE.md`, `README.md`, `docs/ROADMAP.md`, `docs/specs/phase10-delta-upload.md`
+- **수정해도 되는 곳:** `pkg/ossfs/`(`DeltaUploader` 선택 인터페이스·청크 인덱스), `pkg/ossfs/driver/{memory,s3,azblob,gcs}/`, `cmd/oss/`, `test/integration/`, `ARCHITECTURE.md`, `README.md`, `docs/ROADMAP.md`, `docs/specs/phase11-delta-upload.md`
 - **건드리면 안 되는 곳:** `pkg/ossfs` 루트 패키지의 표준 라이브러리 단독 의존성, `docs/local/`
 - **종료 조건:** `go vet ./...`, `go test -race ./...`, 3개 OS 크로스 빌드, 4종 Docker 통합 테스트 통과

@@ -25,6 +25,10 @@ var (
 	ErrNotSupported = errors.New("ossfs: operation not supported")
 	// ErrDriverNotFound는 레지스트리에 등록되지 않은 드라이버 이름을 열려 할 때 반환한다.
 	ErrDriverNotFound = errors.New("ossfs: driver not registered")
+	// ErrMetadataInvalid는 허용되지 않는 메타데이터 키·값 또는 대상 CSP에서 지원하지 않는 시스템 헤더가 있을 때 반환한다.
+	ErrMetadataInvalid = errors.New("ossfs: invalid metadata")
+	// ErrMetadataTooLarge는 인코딩 후 메타데이터 합계가 대상 CSP 한도를 초과할 때 반환한다.
+	ErrMetadataTooLarge = errors.New("ossfs: metadata exceeds provider limit")
 )
 
 const (
@@ -32,8 +36,10 @@ const (
 	DefaultPartSize int64 = 8 * 1024 * 1024
 	// MinPartSize는 S3 규격이 허용하는 최소 멀티파트 파트 크기(5 MiB)다.
 	MinPartSize int64 = 5 * 1024 * 1024
-	// MetaKeySHA256은 SSE-KMS나 멀티파트 환경에서도 원본 무결성을 비교하기 위해 저장하는 메타데이터 키다.
+	// MetaKeySHA256은 SSE-KMS나 멀티파트 환경에서도 원본 무결성을 비교하기 위해 저장하는 내부 예약 메타데이터 키다.
 	MetaKeySHA256 = "oss-sha256"
+	// InternalMetaPrefix는 사용자 메타데이터와 분리해 취급하는 내부 예약 키 접두어다.
+	InternalMetaPrefix = "oss-internal-"
 )
 
 // Checksums는 객체의 다양한 무결성 해시 값을 소문자 16진수 문자열로 보관한다.
@@ -43,18 +49,59 @@ type Checksums struct {
 	CRC32C string `json:"crc32c,omitempty"`
 }
 
-// ObjectInfo는 원격 객체 또는 가상 디렉터리 프리픽스의 메타데이터를 나타낸다.
+// ObjectInfo는 원격 객체 또는 가상 디렉터리 프리픽스의 3계층 메타데이터를 나타낸다.
+// 1계층(변경 가능한 HTTP 표준 시스템 헤더), 2계층(읽기 전용 운영 메타데이터),
+// 3계층(내부 예약 키가 분리된 사용자 지정 Metadata)으로 구분된다.
 type ObjectInfo struct {
 	Key                string            `json:"key"`
 	Size               int64             `json:"size"`
 	ModTime            time.Time         `json:"modTime"`
 	ETag               string            `json:"etag,omitempty"`
 	ContentType        string            `json:"contentType,omitempty"`
+	CacheControl       string            `json:"cacheControl,omitempty"`
+	ContentDisposition string            `json:"contentDisposition,omitempty"`
+	ContentEncoding    string            `json:"contentEncoding,omitempty"`
+	ContentLanguage    string            `json:"contentLanguage,omitempty"`
+	Expires            *time.Time        `json:"expires,omitempty"`
 	IsDir              bool              `json:"isDir,omitempty"`
 	Checksums          Checksums         `json:"checksums,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`
 	StorageClass       string            `json:"storageClass,omitempty"`
+	VersionID          string            `json:"versionId,omitempty"`
+	Encryption         string            `json:"encryption,omitempty"`
 	MultipartPartCount int               `json:"multipartPartCount,omitempty"`
+}
+
+// SystemMetadata는 ObjectInfo에서 변경 가능한 1계층 HTTP 표준 시스템 헤더만 추출한다.
+func (o ObjectInfo) SystemMetadata() SystemMetadata {
+	var exp *time.Time
+	if o.Expires != nil {
+		t := *o.Expires
+		exp = &t
+	}
+	return SystemMetadata{
+		ContentType:        o.ContentType,
+		CacheControl:       o.CacheControl,
+		ContentDisposition: o.ContentDisposition,
+		ContentEncoding:    o.ContentEncoding,
+		ContentLanguage:    o.ContentLanguage,
+		Expires:            exp,
+	}
+}
+
+// ApplySystemMetadata는 1계층 HTTP 표준 시스템 헤더를 ObjectInfo 필드에 반영한다.
+func (o *ObjectInfo) ApplySystemMetadata(sm SystemMetadata) {
+	o.ContentType = sm.ContentType
+	o.CacheControl = sm.CacheControl
+	o.ContentDisposition = sm.ContentDisposition
+	o.ContentEncoding = sm.ContentEncoding
+	o.ContentLanguage = sm.ContentLanguage
+	if sm.Expires != nil {
+		t := *sm.Expires
+		o.Expires = &t
+	} else {
+		o.Expires = nil
+	}
 }
 
 // ListOptions는 객체 목록 조회 시 필터링 및 페이지네이션 조건을 지정한다.
@@ -92,6 +139,7 @@ type GetOptions struct {
 // PutOptions는 객체 업로드 시 메타데이터, 체크섬, 멀티파트 동작을 제어한다.
 type PutOptions struct {
 	ContentType   string
+	System        SystemMetadata
 	ContentLength int64
 	// ContentMD5는 소문자 16진수 MD5 문자열이다. 드라이버가 필요 시 Base64로 변환해 전송한다.
 	ContentMD5 string

@@ -591,3 +591,71 @@ func TestParallelRangeMultipartStreamingAndAbort(t *testing.T) {
 	require.ErrorIs(t, err, ossfs.ErrChecksumMismatch)
 	assert.Equal(t, 0, mutDst.ActiveMultipartCount())
 }
+
+func TestMigrateMetadataModesAndPreservation(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New(0)
+	exp := time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC)
+	_, err := src.Put(ctx, "meta/doc.txt", bytes.NewReader([]byte("metadata-payload")), ossfs.PutOptions{
+		System: ossfs.SystemMetadata{
+			ContentType:        "text/plain",
+			CacheControl:       "max-age=120",
+			ContentDisposition: "inline",
+			ContentEncoding:    "identity",
+			ContentLanguage:    "ko",
+			Expires:            &exp,
+		},
+		Metadata: map[string]string{
+			"app-env": "prod",
+			"note":    "한국어-메타",
+		},
+	})
+	require.NoError(t, err)
+
+	eng := migrate.NewEngine()
+
+	// 1. best-effort: Azure 대상(Expires 미지원)으로 옮길 때 Expires만 제거하고 나머지는 보존한다.
+	dstBest := memory.New(0)
+	_, err = eng.Run(ctx,
+		migrate.Endpoint{Name: "s", Driver: "s3", Store: src},
+		migrate.Endpoint{Name: "d", Driver: "azblob", Store: dstBest},
+		"meta/", "dst/",
+		migrate.Options{StrategyName: "stream", MetadataMode: ossfs.MetadataModeBestEffort},
+	)
+	require.NoError(t, err)
+	gotBest, err := dstBest.Stat(ctx, "dst/doc.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "text/plain", gotBest.ContentType)
+	assert.Equal(t, "max-age=120", gotBest.CacheControl)
+	assert.Equal(t, "inline", gotBest.ContentDisposition)
+	assert.Equal(t, "identity", gotBest.ContentEncoding)
+	assert.Equal(t, "ko", gotBest.ContentLanguage)
+	assert.Nil(t, gotBest.Expires)
+	assert.Equal(t, "prod", gotBest.Metadata["app-env"])
+	assert.Equal(t, "한국어-메타", gotBest.Metadata["note"])
+
+	// 2. strict: Azure 대상에 Expires가 있으면 ErrMetadataInvalid로 차단한다.
+	dstStrict := memory.New(0)
+	_, err = eng.Run(ctx,
+		migrate.Endpoint{Name: "s", Driver: "s3", Store: src},
+		migrate.Endpoint{Name: "d", Driver: "azblob", Store: dstStrict},
+		"meta/", "dst/",
+		migrate.Options{StrategyName: "stream", MetadataMode: ossfs.MetadataModeStrict},
+	)
+	require.ErrorIs(t, err, ossfs.ErrMetadataInvalid)
+
+	// 3. skip: ContentType만 유지하고 나머지 시스템·사용자 메타데이터는 복사하지 않는다.
+	dstSkip := memory.New(0)
+	_, err = eng.Run(ctx,
+		migrate.Endpoint{Name: "s", Driver: "s3", Store: src},
+		migrate.Endpoint{Name: "d", Driver: "s3", Store: dstSkip},
+		"meta/", "dst/",
+		migrate.Options{StrategyName: "stream", MetadataMode: ossfs.MetadataModeSkip},
+	)
+	require.NoError(t, err)
+	gotSkip, err := dstSkip.Stat(ctx, "dst/doc.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "text/plain", gotSkip.ContentType)
+	assert.Empty(t, gotSkip.CacheControl)
+	assert.Empty(t, gotSkip.Metadata)
+}
