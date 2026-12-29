@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"embed"
+	"io/fs"
 	"log"
 
 	"github.com/wailsapp/wails/v2"
@@ -18,8 +19,8 @@ import (
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/s3"
 )
 
-//go:embed all:../web/dist
-var assets embed.FS
+//go:embed all:assets
+var rawAssets embed.FS
 
 func main() {
 	zl, err := logging.New(false)
@@ -27,6 +28,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer func() { _ = zl.Sync() }()
+
+	assets, err := fs.Sub(rawAssets, "assets")
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	svc := app.NewService(app.ServiceOptions{Logger: zl})
 	var desktopApp *App

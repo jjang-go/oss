@@ -26,3 +26,5 @@ bin/
 web/node_modules/
 web/dist/
 desktop/build/
+desktop/assets/*
+!desktop/assets/.gitkeep

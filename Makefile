@@ -2,7 +2,7 @@
 BINARY := bin/oss
 SERVER_BINARY := bin/oss-server
 
-.PHONY: build build-server web-build test test-race vet clean
+.PHONY: build build-server web-build web-build-desktop test test-race vet clean
 
 build:
 	go build -o $(BINARY) ./cmd/oss
@@ -12,6 +12,9 @@ build-server:
 
 web-build:
 	cd web && npm run build
+
+web-build-desktop:
+	cd web && npm run build:desktop
 
 test:
 	go test ./...
