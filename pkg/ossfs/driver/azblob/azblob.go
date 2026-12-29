@@ -422,6 +422,111 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 // Close는 Azure SDK HTTP 클라이언트가 별도 정리를 요구하지 않으므로 nil을 반환한다.
 func (s *Store) Close() error { return nil }
 
+// PutDelta는 Azure GetBlockList(Committed)를 조회해 해시가 동일한 블록은 StageBlock을 생략하고
+// 변경된 블록만 업로드한 뒤 기존·신규 블록 ID를 순서대로 커밋한다(DeltaUploader 구현).
+func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size int64, opts ossfs.DeltaUploadOptions) (ossfs.DeltaUploadResult, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+	partSize := opts.PartSize
+	if partSize <= 0 {
+		partSize = 4 * 1024 * 1024
+	}
+
+	fullSHA, _, chunks, err := ossfs.ComputeReadSeekerChunks(r, size, partSize)
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+
+	bb := s.containerClient.NewBlockBlobClient(clean)
+	committed := make(map[string]int64)
+	if bl, blErr := bb.GetBlockList(ctx, blockblob.BlockListTypeCommitted, nil); blErr == nil {
+		for _, blk := range bl.CommittedBlocks {
+			if blk == nil || blk.Name == nil || blk.Size == nil {
+				continue
+			}
+			committed[*blk.Name] = *blk.Size
+		}
+	} else if !errors.Is(mapAzError(blErr, clean), ossfs.ErrNotFound) {
+		return ossfs.DeltaUploadResult{}, mapAzError(blErr, clean)
+	}
+
+	blockIDs := make([]string, len(chunks))
+	staged := make(map[string]struct{}, len(chunks))
+	var (
+		reused      int64
+		transferred int64
+	)
+
+	for i, c := range chunks {
+		bid := makeDeltaBlockID(c.SHA256, c.Size)
+		blockIDs[i] = bid
+
+		if curSize, exists := committed[bid]; exists && curSize == c.Size {
+			reused += c.Size
+			continue
+		}
+		if _, already := staged[bid]; already {
+			reused += c.Size
+			continue
+		}
+
+		if _, err := r.Seek(c.Offset, io.SeekStart); err != nil {
+			return ossfs.DeltaUploadResult{}, err
+		}
+		buf := make([]byte, c.Size)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return ossfs.DeltaUploadResult{}, err
+		}
+		sum := md5.Sum(buf)
+		if _, err := bb.StageBlock(ctx, bid, streaming.NopCloser(bytes.NewReader(buf)), &blockblob.StageBlockOptions{
+			TransactionalValidation: blob.TransferValidationTypeMD5(sum[:]),
+		}); err != nil {
+			return ossfs.DeltaUploadResult{}, mapAzError(err, clean)
+		}
+		staged[bid] = struct{}{}
+		transferred += c.Size
+	}
+
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
+	headers := buildAzureHTTPHeaders(sys, nil)
+	resp, err := bb.CommitBlockList(ctx, blockIDs, &blockblob.CommitBlockListOptions{
+		HTTPHeaders: headers,
+		Metadata:    toAzureMetadata(opts.Metadata, fullSHA),
+	})
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, mapAzError(err, clean)
+	}
+
+	var info ossfs.ObjectInfo
+	if st, sErr := s.Stat(ctx, clean); sErr == nil {
+		st.MultipartPartCount = len(blockIDs)
+		info = st
+	} else {
+		etag := ""
+		if resp.ETag != nil {
+			etag = ossfs.CleanETag(string(*resp.ETag))
+		}
+		info = ossfs.ObjectInfo{
+			Key:                clean,
+			Size:               size,
+			ModTime:            time.Now().UTC(),
+			ETag:               etag,
+			MultipartPartCount: len(blockIDs),
+		}
+		info.ApplySystemMetadata(sys)
+		info.Checksums.SHA256 = fullSHA
+	}
+
+	return ossfs.DeltaUploadResult{
+		Object:           info,
+		BytesTransferred: transferred,
+		BytesReused:      reused,
+		UsedDelta:        reused > 0,
+	}, nil
+}
+
 // CreateMultipart는 Azure Block Blob 스테이징 세션을 초기화한다(MultipartUploader 구현).
 func (s *Store) CreateMultipart(_ context.Context, key string, opts ossfs.MultipartInitOptions) (string, error) {
 	clean, err := ossfs.CleanKey(key)
@@ -1008,6 +1113,16 @@ func (s *Store) DeleteBatch(ctx context.Context, keys []string) ([]ossfs.DeleteE
 // makeBlockID는 Azure Block Blob 규칙(동일 블롭 내 모든 Block ID의 바이트 길이 동일)을 만족하는 고정 길이 Base64 ID를 만든다.
 func makeBlockID(uploadID string, partNumber int) string {
 	raw := fmt.Sprintf("%s-%06d", uploadID, partNumber)
+	return base64.StdEncoding.EncodeToString([]byte(raw))
+}
+
+// makeDeltaBlockID는 청크 해시(16자리 hex)와 길이(10자리)로 고정 길이(29바이트 -> Base64 40자) Block ID를 생성한다.
+func makeDeltaBlockID(sha256Hex16 string, chunkLen int64) string {
+	sha := strings.ToLower(strings.TrimSpace(sha256Hex16))
+	if len(sha) > 16 {
+		sha = sha[:16]
+	}
+	raw := fmt.Sprintf("d-%016s-%010d", sha, chunkLen)
 	return base64.StdEncoding.EncodeToString([]byte(raw))
 }
 

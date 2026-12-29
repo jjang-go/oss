@@ -57,6 +57,7 @@
     "other": "  Deleted: {{.Count}} objects"
   },
   "cli.sync.transferred": "  Transferred: {{.Bytes}}",
+  "cli.sync.reused": "  Reused (delta): {{.Bytes}}",
   "cli.sync.failed": {
     "one": "  Failed: {{.Count}} item",
     "other": "  Failed: {{.Count}} items"
@@ -81,6 +82,7 @@
   "reason.below_managed_threshold": "below managed transfer threshold",
   "reason.managed_filter_unsupported": "filter unsupported by managed provider",
   "reason.resumed": "resumed transfer",
+  "reason.delta": "delta upload",
   "cli.migrate.summary_header": "Migration Summary (strategy: {{.Strategy}}, local relay: {{.Relay}})",
   "cli.migrate.relay_no": "no",
   "cli.migrate.relay_yes": "yes",

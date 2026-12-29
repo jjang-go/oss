@@ -648,6 +648,73 @@ func (s *Store) ListMultipartUploads(_ context.Context, prefix string) ([]ossfs.
 // Close는 인메모리 저장소에서는 정리할 외부 리소스가 없어 nil을 반환한다.
 func (s *Store) Close() error { return nil }
 
+// PutDelta는 기존 객체와 청크 해시를 비교해 변경되지 않은 구간을 BytesReused로 집계한다(DeltaUploader 구현).
+func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size int64, opts ossfs.DeltaUploadOptions) (ossfs.DeltaUploadResult, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+	partSize := opts.PartSize
+	if partSize <= 0 {
+		partSize = s.partSize
+	}
+	fullSHA, _, newChunks, err := ossfs.ComputeReadSeekerChunks(r, size, partSize)
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+
+	s.mu.RLock()
+	existing, ok := s.objects[clean]
+	var existingData []byte
+	if ok {
+		existingData = make([]byte, len(existing.data))
+		copy(existingData, existing.data)
+	}
+	s.mu.RUnlock()
+
+	var (
+		reused      int64
+		transferred int64
+	)
+	if len(existingData) > 0 {
+		_, _, oldChunks, cErr := ossfs.ComputeReadSeekerChunks(bytes.NewReader(existingData), int64(len(existingData)), partSize)
+		if cErr == nil {
+			for i, nc := range newChunks {
+				if i < len(oldChunks) && nc.Size == oldChunks[i].Size && nc.SHA256 == oldChunks[i].SHA256 {
+					reused += nc.Size
+				} else {
+					transferred += nc.Size
+				}
+			}
+		} else {
+			transferred = size
+		}
+	} else {
+		transferred = size
+	}
+
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+	obj, err := s.Put(ctx, clean, r, ossfs.PutOptions{
+		ContentType:    opts.ContentType,
+		System:         opts.System,
+		ContentLength:  size,
+		ChecksumSHA256: fullSHA,
+		Metadata:       opts.Metadata,
+		PartSize:       partSize,
+	})
+	if err != nil {
+		return ossfs.DeltaUploadResult{}, err
+	}
+	return ossfs.DeltaUploadResult{
+		Object:           obj,
+		BytesTransferred: transferred,
+		BytesReused:      reused,
+		UsedDelta:        reused > 0,
+	}, nil
+}
+
 func copyMap(src map[string]string) map[string]string {
 	if len(src) == 0 {
 		return nil

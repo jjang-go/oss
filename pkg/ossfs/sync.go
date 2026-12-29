@@ -52,6 +52,7 @@ const (
 	ReasonBelowManagedThreshold    = "below_managed_threshold"
 	ReasonManagedFilterUnsupported = "managed_filter_unsupported"
 	ReasonResumed                  = "resumed"
+	ReasonDelta                    = "delta"
 )
 
 // CompareResult는 비교 전략의 판정 결과와 이유 문자열을 담는다.
@@ -220,6 +221,8 @@ type SyncOptions struct {
 	Force bool
 	// Resume이 true면 다운로드(.oss.part Range)와 멀티파트 업로드 체크포인트 이어받기·이어올리기를 활성화한다.
 	Resume bool
+	// Delta가 true면 DeltaUploader 지원 드라이버에서 변경된 블록·파트만 전송하는 델타 업로드를 시도한다.
+	Delta bool
 	// CheckpointDir은 업로드 이어올리기 체크포인트 저장 디렉터리다. 비어 있으면 OS 사용자 캐시 디렉터리를 사용한다.
 	CheckpointDir string
 	// Filter는 prefix/suffix/glob/keys 기반 부분 동기화 조건이다.
@@ -247,6 +250,7 @@ type SyncEvent struct {
 	Key          string `json:"key"`
 	Size         int64  `json:"size"`
 	ResumedBytes int64  `json:"resumedBytes,omitempty"`
+	ReusedBytes  int64  `json:"reusedBytes,omitempty"`
 	// Reason은 Reason* 상수로 정의된 영문 사유 코드다.
 	Reason string `json:"reason,omitempty"`
 	// DryRun이 true면 실제 저장소 변경 없이 계획으로만 기록된 이벤트다.
@@ -263,6 +267,7 @@ type SyncReport struct {
 	Failed           int         `json:"failed"`
 	BytesTransferred int64       `json:"bytesTransferred"`
 	BytesSaved       int64       `json:"bytesSaved"`
+	BytesReused      int64       `json:"bytesReused,omitempty"`
 	Events           []SyncEvent `json:"events,omitempty"`
 }
 
@@ -271,20 +276,23 @@ func (r *SyncReport) record(ev SyncEvent) {
 	switch ev.Action {
 	case "upload":
 		r.Uploaded++
-		transferred := ev.Size - ev.ResumedBytes
+		saved := ev.ResumedBytes + ev.ReusedBytes
+		transferred := ev.Size - saved
 		if transferred < 0 {
 			transferred = 0
 		}
 		r.BytesTransferred += transferred
-		r.BytesSaved += ev.ResumedBytes
+		r.BytesSaved += saved
+		r.BytesReused += ev.ReusedBytes
 	case "download":
 		r.Downloaded++
-		transferred := ev.Size - ev.ResumedBytes
+		saved := ev.ResumedBytes
+		transferred := ev.Size - saved
 		if transferred < 0 {
 			transferred = 0
 		}
 		r.BytesTransferred += transferred
-		r.BytesSaved += ev.ResumedBytes
+		r.BytesSaved += saved
 	case "skip":
 		r.Skipped++
 		r.BytesSaved += ev.Size
@@ -334,9 +342,12 @@ func (s *Syncer) UploadFile(ctx context.Context, localPath, remoteKey string, op
 	}
 
 	reason := ReasonForceTransfer
+	var remoteInfo *ObjectInfo
 	if !opts.Force {
 		remote, statErr := s.store.Stat(ctx, key)
 		if statErr == nil {
+			rCopy := remote
+			remoteInfo = &rCopy
 			res := opts.Strategy.ShouldTransfer(local, remote)
 			if res.Decision == DecisionSkip {
 				return SyncEvent{Action: "skip", Key: key, Size: local.Size, Reason: res.Reason}, nil
@@ -351,6 +362,35 @@ func (s *Syncer) UploadFile(ctx context.Context, localPath, remoteKey string, op
 
 	if opts.DryRun {
 		return SyncEvent{Action: "upload", Key: key, Size: local.Size, Reason: reason, DryRun: true}, nil
+	}
+
+	if opts.Delta {
+		if du, ok := AsDeltaUploader(s.store); ok {
+			f, err := os.Open(localPath)
+			if err != nil {
+				return SyncEvent{Action: "error", Key: key, Size: local.Size, Err: err}, err
+			}
+			defer f.Close()
+			res, dErr := du.PutDelta(ctx, key, f, local.Size, DeltaUploadOptions{
+				PartSize:       opts.PartSize,
+				ChecksumSHA256: local.Digests.SHA256,
+				RemoteInfo:     remoteInfo,
+			})
+			if dErr != nil {
+				return SyncEvent{Action: "error", Key: key, Size: local.Size, Err: dErr}, dErr
+			}
+			evReason := reason
+			if res.UsedDelta {
+				evReason = ReasonDelta
+			}
+			return SyncEvent{
+				Action:      "upload",
+				Key:         key,
+				Size:        local.Size,
+				ReusedBytes: res.BytesReused,
+				Reason:      evReason,
+			}, nil
+		}
 	}
 
 	if opts.Resume && local.Size > opts.PartSize {
@@ -630,9 +670,12 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 		}
 
 		reason := ReasonRemoteMissing
+		var remoteInfo *ObjectInfo
 		if opts.Force {
 			reason = ReasonForceTransfer
 		} else if remote, exists := remoteMap[job.key]; exists {
+			rCopy := remote
+			remoteInfo = &rCopy
 			res := opts.Strategy.ShouldTransfer(local, remote)
 			if res.Decision == DecisionSkip {
 				return SyncEvent{Action: "skip", Key: job.key, Size: local.Size, Reason: res.Reason}
@@ -642,6 +685,35 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 
 		if opts.DryRun {
 			return SyncEvent{Action: "upload", Key: job.key, Size: local.Size, Reason: reason, DryRun: true}
+		}
+
+		if opts.Delta {
+			if du, ok := AsDeltaUploader(s.store); ok {
+				f, err := os.Open(local.Path)
+				if err != nil {
+					return SyncEvent{Action: "error", Key: job.key, Size: local.Size, Err: err}
+				}
+				defer f.Close()
+				res, dErr := du.PutDelta(ctx, job.key, f, local.Size, DeltaUploadOptions{
+					PartSize:       opts.PartSize,
+					ChecksumSHA256: local.Digests.SHA256,
+					RemoteInfo:     remoteInfo,
+				})
+				if dErr != nil {
+					return SyncEvent{Action: "error", Key: job.key, Size: local.Size, Err: dErr}
+				}
+				evReason := reason
+				if res.UsedDelta {
+					evReason = ReasonDelta
+				}
+				return SyncEvent{
+					Action:      "upload",
+					Key:         job.key,
+					Size:        local.Size,
+					ReusedBytes: res.BytesReused,
+					Reason:      evReason,
+				}
+			}
 		}
 
 		if opts.Resume && local.Size > opts.PartSize {

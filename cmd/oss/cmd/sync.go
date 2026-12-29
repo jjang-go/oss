@@ -14,6 +14,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 		deleteExtra     bool
 		force           bool
 		resume          bool
+		delta           bool
 		strategy        string
 		concurrency     int
 		partSize        int64
@@ -80,6 +81,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 				DeleteExtra: deleteExtra,
 				Force:       force,
 				Resume:      resume,
+				Delta:       delta,
 				Filter: ossfs.Filter{
 					Include:         includes,
 					Exclude:         excludes,
@@ -111,6 +113,9 @@ func newSyncCmd(opts *Options) *cobra.Command {
 			_, _ = fmt.Fprintln(out, loc.TPlural("cli.sync.skipped", report.Skipped, map[string]any{"Saved": formatBytes(report.BytesSaved)}))
 			_, _ = fmt.Fprintln(out, loc.TPlural("cli.sync.deleted", report.Deleted, nil))
 			_, _ = fmt.Fprintln(out, loc.T("cli.sync.transferred", map[string]any{"Bytes": formatBytes(report.BytesTransferred)}))
+			if report.BytesReused > 0 {
+				_, _ = fmt.Fprintln(out, loc.T("cli.sync.reused", map[string]any{"Bytes": formatBytes(report.BytesReused)}))
+			}
 			if report.Failed > 0 {
 				_, _ = fmt.Fprintln(out, loc.TPlural("cli.sync.failed", report.Failed, nil))
 			}
@@ -122,6 +127,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 	syncCmd.Flags().BoolVar(&deleteExtra, "delete", false, "Delete destination files/objects absent from source")
 	syncCmd.Flags().BoolVar(&force, "force", false, "Skip comparison and force transfer of all files")
 	syncCmd.Flags().BoolVar(&resume, "resume", false, "Resume interrupted downloads (.oss.part) and multipart uploads")
+	syncCmd.Flags().BoolVar(&delta, "delta", false, "Upload only changed blocks/parts using server-side reassembly when supported")
 	syncCmd.Flags().StringVar(&strategy, "strategy", "auto", "Comparison strategy (auto, etag, size-mtime)")
 	syncCmd.Flags().IntVar(&concurrency, "concurrency", 0, "Parallel worker count (default: profile or 4)")
 	syncCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")

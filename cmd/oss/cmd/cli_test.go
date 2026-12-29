@@ -400,3 +400,53 @@ func TestMultipartListAndCleanCLI(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, emptyOut, "No incomplete multipart uploads.")
 }
+
+func TestDeltaCLI(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "delta.bin")
+	orig := bytes.Repeat([]byte("A"), 4*1024*1024)
+	require.NoError(t, os.WriteFile(src, orig, 0o644))
+
+	mem := memory.New(1024 * 1024)
+	appCfg := &config.AppConfig{
+		DefaultProfile: "mem",
+		Profiles: map[string]config.ProfileConfig{
+			"mem": {Driver: "memory", Bucket: "b", PartSizeMB: 1},
+		},
+	}
+
+	run := func(args ...string) (string, error) {
+		var buf bytes.Buffer
+		root := cmd.NewRootCmd(&cmd.Options{
+			ConfigLoader: func(_ string) (*config.AppConfig, error) { return appCfg, nil },
+			StoreOpener:  func(_ context.Context, _ config.ProfileConfig) (ossfs.Store, error) { return mem, nil },
+		})
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		err := root.Execute()
+		return buf.String(), err
+	}
+
+	_, err := run("cp", src, "remote:delta.bin", "--delta", "--part-size", "1")
+	require.NoError(t, err)
+
+	// 1 MiB만 수정 후 재업로드하면 3 MiB가 재사용돼야 한다.
+	mod := append([]byte(nil), orig...)
+	copy(mod[3*1024*1024:], bytes.Repeat([]byte("B"), 1024*1024))
+	require.NoError(t, os.WriteFile(src, mod, 0o644))
+
+	outJSON, err := run("--json", "cp", src, "remote:delta.bin", "--delta", "--part-size", "1")
+	require.NoError(t, err)
+	assert.Contains(t, outJSON, `"reason": "delta"`)
+	assert.Contains(t, outJSON, `"reusedBytes": 3145728`)
+
+	// 다시 1 MiB 수정 후 sync --delta 한국어 출력 확인
+	mod2 := append([]byte(nil), mod...)
+	copy(mod2[1024*1024:2*1024*1024], bytes.Repeat([]byte("C"), 1024*1024))
+	require.NoError(t, os.WriteFile(src, mod2, 0o644))
+
+	syncOut, err := run("--lang", "ko", "sync", dir, "remote:", "--delta", "--part-size", "1")
+	require.NoError(t, err)
+	assert.Contains(t, syncOut, "서버 재사용(델타): 3.0 MiB")
+}

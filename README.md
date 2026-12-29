@@ -6,7 +6,7 @@
 
 ## 목적과 주요 기능
 
-현재 **Phase 1 ~ Phase 10** 범위가 구현되어 있다(Phase 11 블록·파트 델타 업로드는 단독 PR로 진행 예정).
+현재 **Phase 1 ~ Phase 11** 전체 로드맵 범위가 구현되어 있다.
 
 - **독립 공용 패키지(`pkg/ossfs`)**: CLI·웹·GUI·로거 의존성이 없는 순수 Go 표준 라이브러리 패키지로 `Store`, `Logger`, 선택 기능(`ServerSideCopier`, `BatchDeleter`, `Presigner`) + `AsCapability`, Go 표준 `io/fs.FS` 어댑터(`AsIOFS`), 레지스트리, 미들웨어(`WithLogging`, `WithRetry`, `WithProgress`)를 제공한다.
 - **영문 로그(`uber-go/zap`) 및 다국어(i18n)**: 런타임 오류와 로그는 영어로 통일하며, 기본 표시 언어는 영어(`en`)다. `--lang ko`(또는 `OSS_LANG`, 설정 파일 `language`)로 한국어 전환이 가능하며, 새 언어는 `internal/i18n/locales/<lang>.json` 파일만 추가해 확장할 수 있다.
@@ -15,6 +15,7 @@
 - **Microsoft Azure Blob Storage 드라이버(`driver/azblob`)**: Azure SDK for Go 기반으로 `azblob`을 지원한다. `DefaultAzureCredential`(`native`), Connection String, Account Key(OS 키체인/환경 변수 참조), SAS 토큰을 지원하며, `Put Blob/Block From URL` 기반 무중계 `url-pull`과 Block Blob 멀티파트 업로드를 제공한다.
 - **Google Cloud Storage 드라이버(`driver/gcs`) 및 STS Pull 어댑터(`internal/migrate/sts`)**: Google Cloud Go SDK 기반으로 `gcs`를 지원하며, ADC(`native`), 서비스 계정 JSON(`keyring`/`env`), `credentials_file` 인증, `CopierFrom` 서버사이드 복사, `ComposerFrom` 멀티파트 병합, V4 Signed URL을 제공한다. `OSS_GCP_PROJECT` 설정 시 Storage Transfer Service(`gcp-sts`) 기반 GCS 목적지 Pull 배치 이전을 자동 연동한다.
 - **최소 데이터 이동 동기화 및 공용 필터**: `AutoStrategy`(크기 → SHA-256 → MD5/ETag → 멀티파트 ETag → 크기+수정 시각), `ETagStrategy`, `SizeModTimeStrategy`로 변경된 파일만 전송하고, 공용 `ossfs.Filter`(`--include-prefix`, `--exclude-prefix`, `--include-suffix`, `--exclude-suffix`, `--include`, `--exclude`, `--key`, `--keys-file`)를 `oss sync`와 `oss migrate` 모두에서 지원한다. 포함 접두어 지정 시 서버사이드 `List(Prefix)` 조회를 최적화하고, `--delete` 사용 시 필터 범위 밖 파일·객체를 보호한다.
+- **블록·파트 델타 업로드(`DeltaUploader`)**: `oss cp --delta` / `oss sync --delta`로 변경되지 않은 조각은 서버 내부에서 재사용하고 바뀐 조각만 전송한다(Azure Blob `GetBlockList(Committed)` 블록 델타, S3/호환 `UploadPartCopy` 5 MiB+ 파트 재사용, GCS 끝부분 Append `Compose`). 조건 미충족 시 일반 전체 업로드로 안전하게 폴백한다.
 - **대용량 이어받기·이어올리기(Resume)**: `oss cp --resume` / `oss sync --resume`으로 다운로드 중단 시 `.oss.part`·메타 기반 Range 이어받기(원격 ETag 변경 시 자동 재다운로드), 업로드 중단 시 체크포인트와 `MultipartLister`(S3 `ListParts`, Azure `GetBlockList(Uncommitted)`, GCS 임시 파트) 기반 파트/블록 이어올리기를 지원한다. 방치된 미완료 세션은 `oss multipart list` / `clean`으로 조회·정리한다.
 - **3계층 메타데이터 및 크로스 CSP 보존**: HTTP 시스템 헤더(`SystemMetadata`), 읽기 전용 운영 메타데이터(`VersionID`, `Encryption`, `StorageClass`), 사용자 지정 `Metadata`(내부 `oss-sha256` 분리)를 구분해 관리한다. Azure C# 식별자 제약(`ossk_`)과 비-ASCII 값(`oss-utf8:`)을 가역 인코딩하고, `MetadataUpdater`(`oss meta get/set`)로 본문 재업로드 없이 갱신하며, `oss migrate --metadata-mode best-effort|strict|skip`으로 CSP 한도(S3 2 KB, Azure 8 KB, GCS 8 KiB)를 제어한다.
 - **무중계 우선 마이그레이션(`internal/migrate`)**: 동일 CSP `ServerSideCopy` → 원격 URL 직접 Pull(`URLPull`) → `ManagedTransferProvider`/`ManagedBatchProvider`(목적지 Pull 우선, 출발지 Push 차선, 소량 전송 임계치 자동 전환, 임시 매니페스트 CSV 자동 정리) → 디스크 무사용 `io.Pipe` 및 대용량 병렬 Range 멀티파트 `StreamingWorker` 순으로 전략을 선택한다. 단일 객체 키, `--include`/`--exclude` Glob 패턴, `--key`/`--keys-file` 명시적 키 목록 기반 부분 이전과 체크섬 이어받기, 사전 계획(`--dry-run`)을 지원한다.
@@ -132,6 +133,8 @@ printf '%s' '<SECRET_KEY>' | ./bin/oss auth set-secret r2-prod
 ./bin/oss sync ./local-dir remote:backup --include-prefix 2026/ --include-suffix .json --exclude-suffix .tmp.json
 ./bin/oss cp ./big.iso remote:backups/big.iso --resume
 ./bin/oss cp remote:backups/big.iso ./big.iso --resume
+./bin/oss cp ./big.iso remote:backups/big.iso --delta
+./bin/oss sync ./local-dir remote:backups --delta
 ./bin/oss multipart list --prefix backups/
 ./bin/oss multipart clean --prefix backups/ --older-than 24h --dry-run
 

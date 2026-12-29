@@ -57,6 +57,7 @@
     "other": "  삭제: {{.Count}}건"
   },
   "cli.sync.transferred": "  전송량: {{.Bytes}}",
+  "cli.sync.reused": "  서버 재사용(델타): {{.Bytes}}",
   "cli.sync.failed": {
     "one": "  실패: {{.Count}}건",
     "other": "  실패: {{.Count}}건"
@@ -81,6 +82,7 @@
   "reason.below_managed_threshold": "매니지드 전송 임계치 미만",
   "reason.managed_filter_unsupported": "매니지드 프로바이더가 요청 필터를 지원하지 않음",
   "reason.resumed": "이어받기·이어올리기 완료",
+  "reason.delta": "델타 업로드",
   "cli.migrate.summary_header": "마이그레이션 요약 (전략: {{.Strategy}}, 로컬 중계: {{.Relay}})",
   "cli.migrate.relay_no": "아니오",
   "cli.migrate.relay_yes": "예",
