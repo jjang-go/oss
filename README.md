@@ -6,7 +6,7 @@
 
 ## 목적과 주요 기능
 
-현재 **Phase 1 ~ Phase 3** 범위가 구현되어 있다.
+현재 **Phase 1 ~ Phase 4** 전체 범위가 구현되어 있다.
 
 - **독립 공용 패키지(`pkg/ossfs`)**: CLI·웹·GUI·로거 의존성이 없는 순수 Go 표준 라이브러리 패키지로 `Store`, `Logger`, 선택 기능(`ServerSideCopier`, `BatchDeleter`, `Presigner`) + `AsCapability`, Go 표준 `io/fs.FS` 어댑터(`AsIOFS`), 레지스트리, 미들웨어(`WithLogging`, `WithRetry`, `WithProgress`)를 제공한다.
 - **영문 로그(`uber-go/zap`) 및 다국어(i18n)**: 런타임 오류와 로그는 영어로 통일하며, 기본 표시 언어는 영어(`en`)다. `--lang ko`(또는 `OSS_LANG`, 설정 파일 `language`)로 한국어 전환이 가능하며, 새 언어는 `internal/i18n/locales/<lang>.json` 파일만 추가해 확장할 수 있다.
@@ -19,9 +19,7 @@
 
 - **웹 UI & Wails 데스크톱 앱(`internal/app`, `internal/server`, `cmd/oss-server`, `web/`, `desktop/`)**: Echo v5 REST + SSE 서버(기본 로컬 Bearer 토큰 인증)와 React + Tailwind CSS v4 + shadcn/ui 공용 프론트엔드, Wails 바인딩으로 웹과 데스크톱이 동일 UI를 재사용한다.
 
-### 예정 단계
-
-- **Phase 4**: OS 파일 탐색기 마운트([명세](./docs/specs/phase4-mount.md))
+- **OS 파일 탐색기 마운트(`internal/mount`, `cmd/oss-mount`)**: macOS·Linux·Windows에서 커널 확장과 CGo 없이 동작하는 WebDAV 브리지, TTL 메타 캐시, 로컬 디스크 읽기 캐시, 쓰기 스테이징 버퍼, ETag 충돌 감지, 종료 시 안전 플러시(`FlushAll`)를 제공한다.
 
 ## 사전 요구사항
 
@@ -117,6 +115,13 @@ cd web && npm install && npm run build && cd ..
 
 # Wails 데스크톱 앱 빌드 (wails CLI 설치 필요)
 cd desktop && wails build -tags wails
+
+# OS 파일 탐색기 마운트 (macOS / Linux / Windows 공통, 커널 확장 불필요)
+make build-mount
+./bin/oss-mount --profile aws-prod --addr 127.0.0.1:9090 --cache-mode writes
+# macOS Finder Cmd+K -> http://127.0.0.1:9090/
+# Linux: gio mount dav://127.0.0.1:9090/
+# Windows: net use Z: http://127.0.0.1:9090/
 ```
 
 ### 3. `pkg/ossfs` 라이브러리 단독 사용 예시
