@@ -121,4 +121,4 @@ macOS·Linux·Windows에서 커널 확장과 CGo 없이 실행되는 WebDAV 마�
 - **로깅:** `internal/logging`의 `zap` 로거가 stderr로 영문 구조화 로그(`--verbose` 시 Debug 레벨)를 기록한다.
 - **국제화(i18n):** `--lang` > `OSS_LANG` > `config.language` > `LC_ALL`/`LANG` > `en` 순으로 언어를 선택한다.
 - **오류 처리:** 모든 드라이버 오류는 영문 센티넬 오류(`ErrNotFound`, `ErrInvalidKey`, `ErrChecksumMismatch`, `ErrNotSupported`, `ErrDriverNotFound`)로 매핑한다.
-- **테스트 방식:** `memory` 드라이버, `httptest` S3 스텁, `zaptest/observer`, `i18n` 키 일치 검사, TUI 모델 상태 전이 테스트로 외부 계정 없이 검증한다.
+- **테스트 방식:** `memory` 드라이버, `httptest` S3 스텁, `zaptest/observer`, `i18n` 키 일치 검사, TUI 모델 상태 전이 테스트로 외부 계정 없이 검증한다. 실 클라우드 계정 검증은 `//go:build cloud_e2e` 태그가 붙은 `test/integration/cloud_e2e_test.go`로 opt-in 실행한다.
