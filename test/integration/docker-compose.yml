@@ -1,0 +1,29 @@
+# 로컬 통합 테스트용 MinIO · RustFS 구성
+services:
+  minio:
+    # 공식 minio/minio(Docker Hub 제거) 및 quay.io/minio/minio(401) 대신 공개 커뮤니티 미러 사용
+    image: pgsty/minio:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - "19000:9000"
+      - "19001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    volumes:
+      - minio-data:/data
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    ports:
+      - "19100:9000"
+      - "19101:9001"
+    environment:
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin123
+    volumes:
+      - rustfs-data:/data
+
+volumes:
+  minio-data:
+  rustfs-data:
