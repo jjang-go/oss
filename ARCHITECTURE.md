@@ -48,16 +48,34 @@ Bubbletea + Lipgloss 기반 대화형 탐색기다. 런타임 언어 전환(`L` 
 
 Cobra 기반 CLI 진입점과 서브커맨드(`auth`, `profile`, `ls`, `stat`, `cp`, `rm`, `sync`, `migrate`, `tui`)다. 핵심 이름: `NewRootCmd`, `Options`, `StoreOpener`.
 
+### `internal/app`
+
+Echo v5 HTTP 서버와 Wails 데스크톱 앱이 공유하는 프레임워크 비의존 애플리케이션 서비스 계층이다. 프로파일 요약(비밀값 제외), 객체 CRUD, 스트리밍 다운로드, 비동기 마이그레이션 작업 허브, 실시간 이벤트 구독을 제공한다. 핵심 이름: `Service`, `ProfileSummary`, `MigrateRequest`, `JobInfo`, `JobEvent`, `NewService`.
+
+### `internal/server`
+
+Echo v5(`github.com/labstack/echo/v5`) 기반 REST API, 스트리밍 업로드/다운로드, SSE(`/api/events`), 상수 시간 Bearer 토큰 인증, CORS, 정적 SPA 서빙을 제공한다. 핵심 이름: `New`, `Config`.
+
+### `cmd/oss-server`
+
+Echo v5 API 서버 진입점이다. 기본 `127.0.0.1:8080` 바인딩과 자동 생성 Bearer 토큰을 제공한다.
+
+### `web`
+
+Vite + React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui 스타일 컴포넌트로 작성한 공용 프론트엔드다. `OssApiClient` 어댑터(`HttpApiClient` / `WailsApiClient`)로 웹과 데스크톱이 동일 UI를 재사용한다. 핵심 이름: `App`, `OssApiClient`, `createApiClient`.
+
+### `desktop`
+
+Wails 데스크톱 앱 바인딩 계층이다. `app.go`는 CGo/`wails` CLI 없이도 테스트되며, `main.go`는 `//go:build wails` 태그로 네이티브 빌드에 사용한다. 핵심 이름: `App`, `NewApp`.
+
 ### 예약 디렉터리
 
-- `cmd/oss-server`: Phase 3 Echo v5 REST + SSE API 서버
 - `cmd/oss-mount`: Phase 4 OS 파일 탐색기 마운트 데몬
-- `web`: Phase 3 React + Tailwind + shadcn/ui 웹 프론트엔드
-- `desktop`: Phase 3 Wails 데스크톱 앱
 
 ## 불변조건
 
 - `pkg/ossfs`는 표준 라이브러리만 사용하며 `cobra`, `viper`, `zap`, `go-i18n`, `go-keyring`, `echo`, `bubbletea`, `wails`에 의존하지 않는다.
+- `internal/app`은 `echo`나 `wails`를 임포트하지 않는다.
 - 런타임 오류 원문과 구조화 로그는 영어로 통일한다.
 - 도메인(`pkg/ossfs`, `internal/migrate`)은 자연어 문장 대신 영문 코드(`Reason*`)만 반환하고, `--json` 및 API 출력은 로케일과 무관하게 영문 코드를 유지한다.
 - 모든 `internal/i18n/locales/*.json`은 기준 카탈로그 `en.json`과 동일한 키 집합을 유지한다.

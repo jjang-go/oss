@@ -23,3 +23,8 @@ bin/
 .omc/
 .claude/.cc-writes/
 .claude/settings.local.json
+web/node_modules/
+web/dist/
+desktop/build/
+desktop/assets/*
+!desktop/assets/.gitkeep
