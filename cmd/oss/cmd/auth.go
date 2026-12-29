@@ -3,10 +3,12 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jjang-go/oss/internal/config"
 	"github.com/jjang-go/oss/internal/secret"
 )
 
@@ -96,58 +98,152 @@ func newAuthDeleteSecretCmd(opts *Options) *cobra.Command {
 }
 
 func newAuthCheckCmd(opts *Options) *cobra.Command {
-	return &cobra.Command{
+	var (
+		all    bool
+		strict bool
+	)
+
+	checkCmd := &cobra.Command{
 		Use:   "check [profile]",
-		Short: "Verify profile authentication configuration without printing secrets",
+		Short: "Verify profile authentication configuration and CSP native readiness without printing secrets",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, loc, err := opts.loadConfigAndLocalizer()
 			if err != nil {
 				return err
 			}
-			target := opts.ProfileName
-			if len(args) == 1 {
-				target = args[0]
-			}
-			name, prof, err := cfg.ResolveProfile(target)
-			if err != nil {
-				return err
-			}
 
-			resolved, err := prof.ResolveSecrets(opts.SecretStore)
-			mode := resolved.AuthMode
-			if mode == "" {
-				if resolved.SecretKey != "" || resolved.AccessKey != "" {
-					mode = "static"
-				} else {
-					mode = "native"
+			var targets []string
+			if all {
+				for name := range cfg.Profiles {
+					targets = append(targets, name)
 				}
+				sort.Strings(targets)
+			} else {
+				target := opts.ProfileName
+				if len(args) == 1 {
+					target = args[0]
+				}
+				name, _, rErr := cfg.ResolveProfile(target)
+				if rErr != nil {
+					return rErr
+				}
+				targets = []string{name}
 			}
 
-			if err != nil {
-				return err
+			type checkResult struct {
+				Profile     string `json:"profile"`
+				Driver      string `json:"driver"`
+				AuthMode    string `json:"authMode"`
+				AWSProfile  string `json:"awsProfile,omitempty"`
+				NativeReady *bool  `json:"nativeReady,omitempty"`
+				Source      string `json:"source,omitempty"`
+				LoginHint   string `json:"loginHint,omitempty"`
+				OK          bool   `json:"ok"`
+				Error       string `json:"error,omitempty"`
 			}
 
-			if opts.JSONOutput {
-				return writeJSON(cmd.OutOrStdout(), struct {
-					Profile    string `json:"profile"`
-					Driver     string `json:"driver"`
-					AuthMode   string `json:"authMode"`
-					AWSProfile string `json:"awsProfile,omitempty"`
-					OK         bool   `json:"ok"`
-				}{
+			results := make([]checkResult, 0, len(targets))
+			var firstErr error
+
+			for _, name := range targets {
+				prof := cfg.Profiles[name]
+				if vErr := prof.Validate(); vErr != nil {
+					results = append(results, checkResult{
+						Profile:  name,
+						Driver:   prof.Driver,
+						AuthMode: prof.EffectiveAuthMode(),
+						OK:       false,
+						Error:    vErr.Error(),
+					})
+					if firstErr == nil {
+						firstErr = vErr
+					}
+					continue
+				}
+
+				resolved, rErr := prof.ResolveSecrets(opts.SecretStore)
+				mode := prof.EffectiveAuthMode()
+				if rErr != nil {
+					results = append(results, checkResult{
+						Profile:  name,
+						Driver:   prof.Driver,
+						AuthMode: mode,
+						OK:       false,
+						Error:    rErr.Error(),
+					})
+					if firstErr == nil {
+						firstErr = rErr
+					}
+					continue
+				}
+
+				res := checkResult{
 					Profile:    name,
 					Driver:     resolved.Driver,
 					AuthMode:   mode,
 					AWSProfile: resolved.AWSProfile,
 					OK:         true,
-				})
+				}
+				if mode == "native" {
+					probe := config.ProbeNativeAuth(name, resolved)
+					ready := probe.Ready
+					res.NativeReady = &ready
+					res.Source = probe.Source
+					res.LoginHint = probe.LoginHint
+					if strict && !probe.Ready {
+						res.OK = false
+						sErr := fmt.Errorf("auth: native credentials not detected for profile %q (run: %s)", name, probe.LoginHint)
+						res.Error = sErr.Error()
+						if firstErr == nil {
+							firstErr = sErr
+						}
+					}
+				}
+				results = append(results, res)
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), loc.T("cli.auth.check_ok", map[string]any{
-				"Profile": name,
-				"Mode":    mode,
-			}))
-			return err
+
+			if opts.JSONOutput {
+				if all {
+					_ = writeJSON(cmd.OutOrStdout(), results)
+				} else if len(results) == 1 {
+					_ = writeJSON(cmd.OutOrStdout(), results[0])
+				}
+				return firstErr
+			}
+
+			out := cmd.OutOrStdout()
+			for _, res := range results {
+				if res.Error != "" && res.NativeReady == nil {
+					_, _ = fmt.Fprintf(out, "[FAIL] %s: %s\n", res.Profile, res.Error)
+					continue
+				}
+				if res.NativeReady != nil {
+					if *res.NativeReady {
+						_, _ = fmt.Fprintln(out, loc.T("cli.auth.native_ready", map[string]any{
+							"Profile": res.Profile,
+							"Mode":    res.AuthMode,
+							"Source":  res.Source,
+						}))
+					} else {
+						_, _ = fmt.Fprintln(out, loc.T("cli.auth.native_hint", map[string]any{
+							"Profile": res.Profile,
+							"Driver":  res.Driver,
+							"Hint":    res.LoginHint,
+						}))
+					}
+					continue
+				}
+				_, _ = fmt.Fprintln(out, loc.T("cli.auth.check_ok", map[string]any{
+					"Profile": res.Profile,
+					"Mode":    res.AuthMode,
+				}))
+			}
+			return firstErr
 		},
 	}
+
+	checkCmd.Flags().BoolVar(&all, "all", false, "Check all configured profiles")
+	checkCmd.Flags().BoolVar(&strict, "strict", false, "Return non-zero exit status if native credentials are not detected locally")
+	return checkCmd
 }

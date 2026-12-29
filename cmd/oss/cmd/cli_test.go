@@ -478,3 +478,73 @@ func TestDeltaCLI(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, cdcOut, `"reason": "delta"`)
 }
+
+func TestAuthCheckNativeAllAndStrict(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "")
+	t.Setenv("AWS_CONFIG_FILE", "")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AZURE_CLIENT_ID", "")
+	t.Setenv("AZURE_TENANT_ID", "")
+	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "")
+	t.Setenv("IDENTITY_ENDPOINT", "")
+	t.Setenv("AZURE_CONFIG_DIR", filepath.Join(tmp, "az"))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("GCE_METADATA_HOST", "")
+	t.Setenv("CLOUDSDK_CONFIG", filepath.Join(tmp, "gcloud"))
+
+	secStore := secret.NewMemoryStore()
+	require.NoError(t, secStore.Set("oss", "r2", "r2-secret"))
+
+	appCfg := &config.AppConfig{
+		DefaultProfile: "aws",
+		Profiles: map[string]config.ProfileConfig{
+			"aws": {Driver: "s3", Bucket: "b1", AWSProfile: "corp"},
+			"az":  {Driver: "azblob", Bucket: "b2"},
+			"r2":  {Driver: "s3-compat", Bucket: "b3", SecretRef: "keyring://oss/r2"},
+		},
+	}
+
+	run := func(args ...string) (string, error) {
+		var buf bytes.Buffer
+		root := cmd.NewRootCmd(&cmd.Options{
+			SecretStore:  secStore,
+			ConfigLoader: func(_ string) (*config.AppConfig, error) { return appCfg, nil },
+		})
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		err := root.Execute()
+		return buf.String(), err
+	}
+
+	// 미준비 상태: 로그인 명령 힌트 출력, 기본은 exit 0
+	out, err := run("auth", "check", "--all")
+	require.NoError(t, err)
+	assert.Contains(t, out, "aws sso login --profile corp")
+	assert.Contains(t, out, "az login")
+	assert.Contains(t, out, "Auth OK (profile: r2, mode: keyring)")
+
+	// --strict: 네이티브 미준비 시 오류 반환
+	_, err = run("auth", "check", "aws", "--strict")
+	require.Error(t, err)
+
+	// AWS config 파일 생성 후 준비 상태 확인
+	awsCfgPath := filepath.Join(tmp, "aws-config")
+	require.NoError(t, os.WriteFile(awsCfgPath, []byte("[profile corp]\n"), 0o600))
+	t.Setenv("AWS_CONFIG_FILE", awsCfgPath)
+
+	okOut, err := run("--lang", "ko", "auth", "check", "aws", "--strict")
+	require.NoError(t, err)
+	assert.Contains(t, okOut, "인증 설정 확인 완료")
+	assert.Contains(t, okOut, "file:AWS_CONFIG_FILE")
+
+	jsonOut, err := run("--json", "auth", "check", "aws")
+	require.NoError(t, err)
+	assert.Contains(t, jsonOut, `"nativeReady": true`)
+}
