@@ -30,6 +30,11 @@
 | **Phase 9** | 완료 | 메타데이터 3계층·크로스 CSP 메타데이터 보존·`MetadataUpdater` (단독 PR) | `pkg/ossfs`(`SystemMetadata`, `MetadataMode`, `MetadataUpdater`), 4종 드라이버·`migrate`·`oss meta get/set` | [phase9-metadata.md](./specs/phase9-metadata.md) |
 | **Phase 10** | 완료 | 대용량 단일 파일 바이트·파트 단위 이어받기 및 이어올리기 (단독 PR) | 다운로드 `.oss.part` Range Resume, 업로드 체크포인트(S3 `ListParts`·Azure `GetBlockList`·GCS 임시 파트), `oss multipart list/clean` | [phase10-resumable-transfer.md](./specs/phase10-resumable-transfer.md) |
 | **Phase 11** | 완료 | 블록·파트 델타 업로드 (단독 PR) | `DeltaUploader` 선택 인터페이스 (Azure 블록 델타, S3 `UploadPartCopy`, GCS Append `Compose`), `oss cp/sync --delta` | [phase11-delta-upload.md](./specs/phase11-delta-upload.md) |
+| **Phase 12** | 완료 | 가변 청크(CDC/FastCDC) 델타 업로드 (단독 PR) | Normalized FastCDC, 청크 인덱스 v2, 오프셋 비의존 블록/파트 재사용, `--chunking cdc` | [phase12-cdc-delta.md](./specs/phase12-cdc-delta.md) |
+| **Phase 13** | 계획 | 인증·설정 보안 강화 (단독 PR) | 평문 `access_key`/`secret_key` 차단, CSP 네이티브 기본값 일원화, `oss auth` 점검 강화 | [phase13-auth-hardening.md](./specs/phase13-auth-hardening.md) |
+| **Phase 14** | 계획 | 웹·데스크톱·TUI 기능 연동 (단독 PR) | 필터·메타데이터 편집·멀티파트 정리·Resume·Delta UI/API 노출 | [phase14-ui-integration.md](./specs/phase14-ui-integration.md) |
+| **Phase 15** | 계획 | 추가 매니지드 마이그레이션 어댑터 (단독 PR) | AWS DataSync, Cloudflare R2 Super Slurper, Azure Storage Mover 어댑터 | [phase15-managed-adapters.md](./specs/phase15-managed-adapters.md) |
+| **Phase 16** | 계획 | 실 클라우드 계정 E2E 검증 키트 (단독 PR) | AWS S3 / Azure Blob / GCP GCS 실계정 검증 체크리스트 및 E2E 하네스 | [phase16-cloud-e2e.md](./specs/phase16-cloud-e2e.md) |
 
 ## 의존 순서
 
@@ -47,6 +52,11 @@ Phase 2~4 완료
                                └── Phase 9 (메타데이터 3계층·MetadataUpdater 단독 PR)
                                       └── Phase 10 (대용량 Resume 이어받기·이어올리기 단독 PR)
                                              └── Phase 11 (블록·파트 델타 업로드 단독 PR)
+                                                    └── Phase 12 (FastCDC 가변 청크 델타 단독 PR)
+                                                           └── Phase 13 (인증·설정 보안 강화 단독 PR)
+                                                                  └── Phase 14 (웹·데스크톱·TUI 연동 단독 PR)
+                                                                         └── Phase 15 (추가 매니지드 어댑터 단독 PR)
+                                                                                └── Phase 16 (실 클라우드 E2E 검증 키트 단독 PR)
 ```
 
 Phase 5가 `MultipartUploader`, `URLCopier`, 목적지 Pull 우선 배치 매니페스트 규약을 확정해야 Phase 6(Azure)과 Phase 7(GCP)이 코어 수정 없이 각자 단독 PR로 붙을 수 있다.

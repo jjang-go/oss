@@ -223,6 +223,10 @@ type SyncOptions struct {
 	Resume bool
 	// Delta가 true면 DeltaUploader 지원 드라이버에서 변경된 블록·파트만 전송하는 델타 업로드를 시도한다.
 	Delta bool
+	// Chunking은 델타 업로드 청크 분할 방식(fixed 또는 cdc)이다. 기본값은 fixed다.
+	Chunking ChunkingMode
+	// CDC는 Chunking이 cdc일 때 사용할 최소·평균·최대 청크 크기다.
+	CDC CDCConfig
 	// CheckpointDir은 업로드 이어올리기 체크포인트 저장 디렉터리다. 비어 있으면 OS 사용자 캐시 디렉터리를 사용한다.
 	CheckpointDir string
 	// Filter는 prefix/suffix/glob/keys 기반 부분 동기화 조건이다.
@@ -373,6 +377,8 @@ func (s *Syncer) UploadFile(ctx context.Context, localPath, remoteKey string, op
 			defer f.Close()
 			res, dErr := du.PutDelta(ctx, key, f, local.Size, DeltaUploadOptions{
 				PartSize:       opts.PartSize,
+				Chunking:       opts.Chunking,
+				CDC:            opts.CDC,
 				ChecksumSHA256: local.Digests.SHA256,
 				RemoteInfo:     remoteInfo,
 			})
@@ -696,6 +702,8 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 				defer f.Close()
 				res, dErr := du.PutDelta(ctx, job.key, f, local.Size, DeltaUploadOptions{
 					PartSize:       opts.PartSize,
+					Chunking:       opts.Chunking,
+					CDC:            opts.CDC,
 					ChecksumSHA256: local.Digests.SHA256,
 					RemoteInfo:     remoteInfo,
 				})

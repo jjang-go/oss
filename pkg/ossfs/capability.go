@@ -93,6 +93,8 @@ type DeltaUploadOptions struct {
 	System         SystemMetadata
 	Metadata       map[string]string
 	PartSize       int64
+	Chunking       ChunkingMode
+	CDC            CDCConfig
 	ChecksumSHA256 string
 	// RemoteInfo가 지정되면 드라이버가 불필요한 선행 Stat/Head 호출을 생략할 수 있다.
 	RemoteInfo *ObjectInfo

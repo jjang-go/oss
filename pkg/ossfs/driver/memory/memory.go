@@ -658,7 +658,15 @@ func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size 
 	if partSize <= 0 {
 		partSize = s.partSize
 	}
-	fullSHA, _, newChunks, err := ossfs.ComputeReadSeekerChunks(r, size, partSize)
+	var (
+		fullSHA   string
+		newChunks []ossfs.ChunkHash
+	)
+	if opts.Chunking == ossfs.ChunkingCDC {
+		fullSHA, _, newChunks, err = ossfs.ComputeCDCChunks(r, size, opts.CDC.Normalize(0))
+	} else {
+		fullSHA, _, newChunks, err = ossfs.ComputeReadSeekerChunks(r, size, partSize)
+	}
 	if err != nil {
 		return ossfs.DeltaUploadResult{}, err
 	}
@@ -677,10 +685,26 @@ func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size 
 		transferred int64
 	)
 	if len(existingData) > 0 {
-		_, _, oldChunks, cErr := ossfs.ComputeReadSeekerChunks(bytes.NewReader(existingData), int64(len(existingData)), partSize)
+		var (
+			oldChunks []ossfs.ChunkHash
+			cErr      error
+		)
+		if opts.Chunking == ossfs.ChunkingCDC {
+			_, _, oldChunks, cErr = ossfs.ComputeCDCChunks(bytes.NewReader(existingData), int64(len(existingData)), opts.CDC.Normalize(0))
+		} else {
+			_, _, oldChunks, cErr = ossfs.ComputeReadSeekerChunks(bytes.NewReader(existingData), int64(len(existingData)), partSize)
+		}
 		if cErr == nil {
-			for i, nc := range newChunks {
-				if i < len(oldChunks) && nc.Size == oldChunks[i].Size && nc.SHA256 == oldChunks[i].SHA256 {
+			type chunkKey struct {
+				size int64
+				sha  string
+			}
+			oldSet := make(map[chunkKey]struct{}, len(oldChunks))
+			for _, oc := range oldChunks {
+				oldSet[chunkKey{oc.Size, oc.SHA256}] = struct{}{}
+			}
+			for _, nc := range newChunks {
+				if _, exists := oldSet[chunkKey{nc.Size, nc.SHA256}]; exists {
 					reused += nc.Size
 				} else {
 					transferred += nc.Size

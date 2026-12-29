@@ -924,11 +924,24 @@ func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size 
 		partSize = ossfs.MinPartSize
 	}
 
-	fullSHA, fullMD5, localChunks, err := ossfs.ComputeReadSeekerChunks(r, size, partSize)
+	var (
+		fullSHA     string
+		fullMD5     string
+		localChunks []ossfs.ChunkHash
+		localIdx    ossfs.ChunkIndex
+	)
+	if opts.Chunking == ossfs.ChunkingCDC {
+		cdcCfg := opts.CDC.Normalize(ossfs.MinPartSize)
+		fullSHA, fullMD5, localChunks, err = ossfs.ComputeCDCChunks(r, size, cdcCfg)
+		localIdx = ossfs.ChunkIndex{Mode: ossfs.ChunkingCDC, CDC: cdcCfg, Chunks: localChunks}
+	} else {
+		fullSHA, fullMD5, localChunks, err = ossfs.ComputeReadSeekerChunks(r, size, partSize)
+		localIdx = ossfs.ChunkIndex{Mode: ossfs.ChunkingFixed, PartSize: partSize, Chunks: localChunks}
+	}
 	if err != nil {
 		return ossfs.DeltaUploadResult{}, err
 	}
-	newIndex := ossfs.EncodeChunkIndex(partSize, localChunks)
+	newIndex := ossfs.EncodeChunkIndexV2(localIdx)
 	var extraInternal map[string]string
 	if newIndex != "" {
 		extraInternal = map[string]string{ossfs.MetaKeyChunkIndex: newIndex}
@@ -936,8 +949,7 @@ func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size 
 
 	// 원격 청크 해시 인덱스를 HeadObject로 조회한다.
 	var (
-		remotePartSize int64
-		remoteChunks   []ossfs.ChunkHash
+		remoteIdx      ossfs.ChunkIndex
 		hasRemoteIndex bool
 	)
 	if head, hErr := s.client.HeadObject(ctx, &awss3.HeadObjectInput{
@@ -945,26 +957,34 @@ func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size 
 		Key:    aws.String(clean),
 	}); hErr == nil {
 		if rawIdx, ok := head.Metadata[ossfs.MetaKeyChunkIndex]; ok {
-			remotePartSize, remoteChunks, hasRemoteIndex = ossfs.DecodeChunkIndex(rawIdx)
+			remoteIdx, hasRemoteIndex = ossfs.DecodeChunkIndexV2(rawIdx)
 		}
 	}
 
-	canDelta := hasRemoteIndex && remotePartSize == partSize && len(localChunks) > 1
-	reuseMask := make([]bool, len(localChunks))
+	type chunkKey struct {
+		size int64
+		sha  string
+	}
+	canDelta := hasRemoteIndex && remoteIdx.SameConfig(localIdx) && len(localChunks) > 1
+	reuseSrc := make([]*ossfs.ChunkHash, len(localChunks))
 	var reuseCount int
 	if canDelta {
-		for i, lc := range localChunks {
-			if i >= len(remoteChunks) {
-				break
+		// 오프셋이 밀려도(앞부분 삽입·삭제) 내용 해시와 크기가 같은 원격 파트를 원래 바이트 범위에서 복사한다.
+		remoteByHash := make(map[chunkKey]ossfs.ChunkHash, len(remoteIdx.Chunks))
+		for _, rc := range remoteIdx.Chunks {
+			k := chunkKey{size: rc.Size, sha: rc.SHA256}
+			if _, exists := remoteByHash[k]; !exists {
+				remoteByHash[k] = rc
 			}
-			rc := remoteChunks[i]
-			// 마지막 파트를 제외한 모든 파트는 S3 최소 파트 크기(5 MiB) 이상이어야 한다.
+		}
+		for i, lc := range localChunks {
 			if i < len(localChunks)-1 && lc.Size < ossfs.MinPartSize {
 				canDelta = false
 				break
 			}
-			if lc.Size == rc.Size && lc.SHA256 == rc.SHA256 {
-				reuseMask[i] = true
+			if rc, ok := remoteByHash[chunkKey{size: lc.Size, sha: lc.SHA256}]; ok {
+				rcCopy := rc
+				reuseSrc[i] = &rcCopy
 				reuseCount++
 			}
 		}
@@ -1039,14 +1059,14 @@ func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size 
 
 	for i, lc := range localChunks {
 		partNum := int32(i + 1)
-		if reuseMask[i] {
-			end := lc.Offset + lc.Size - 1
+		if rc := reuseSrc[i]; rc != nil {
+			end := rc.Offset + rc.Size - 1
 			upOut, upErr := s.client.UploadPartCopy(ctx, &awss3.UploadPartCopyInput{
 				Bucket:          aws.String(s.bucket),
 				Key:             aws.String(clean),
 				UploadId:        aws.String(uploadID),
 				CopySource:      aws.String(copySource),
-				CopySourceRange: aws.String(fmt.Sprintf("bytes=%d-%d", lc.Offset, end)),
+				CopySourceRange: aws.String(fmt.Sprintf("bytes=%d-%d", rc.Offset, end)),
 				PartNumber:      aws.Int32(partNum),
 			})
 			if upErr != nil {
