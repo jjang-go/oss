@@ -68,13 +68,17 @@ Vite + React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui 스타일 컴포넌�
 
 Wails 데스크톱 앱 바인딩 계층이다. `app.go`는 CGo/`wails` CLI 없이도 테스트되며, `main.go`는 `//go:build wails` 태그로 네이티브 빌드에 사용한다. 핵심 이름: `App`, `NewApp`.
 
-### 예약 디렉터리
+### `internal/mount`
 
-- `cmd/oss-mount`: Phase 4 OS 파일 탐색기 마운트 데몬
+Object Storage를 로컬 파일 탐색기에 마운트하기 위한 VFS 계층(TTL 메타데이터 캐시, 로컬 읽기 캐시, 쓰기 스테이징 버퍼, `baseETag` 동시 수정 충돌 감지, `FlushAll` 안전 언마운트)과 `golang.org/x/net/webdav` 크로스플랫폼 브리지를 제공한다. 핵심 이름: `VFS`, `StagedWriter`, `Options`, `Stats`, `NewVFS`, `NewWebDAVHandler`, `MountHint`, `ErrReadOnly`, `ErrConflict`.
+
+### `cmd/oss-mount`
+
+macOS·Linux·Windows에서 커널 확장과 CGo 없이 실행되는 WebDAV 마운트 데몬 진입점이다. 종료 신호 수신 시 `vfs.Close`로 미반영 더티 파일을 플러시한다.
 
 ## 불변조건
 
-- `pkg/ossfs`는 표준 라이브러리만 사용하며 `cobra`, `viper`, `zap`, `go-i18n`, `go-keyring`, `echo`, `bubbletea`, `wails`에 의존하지 않는다.
+- `pkg/ossfs`는 표준 라이브러리만 사용하며 `cobra`, `viper`, `zap`, `go-i18n`, `go-keyring`, `echo`, `bubbletea`, `wails`, `webdav`에 의존하지 않는다.
 - `internal/app`은 `echo`나 `wails`를 임포트하지 않는다.
 - 런타임 오류 원문과 구조화 로그는 영어로 통일한다.
 - 도메인(`pkg/ossfs`, `internal/migrate`)은 자연어 문장 대신 영문 코드(`Reason*`)만 반환하고, `--json` 및 API 출력은 로케일과 무관하게 영문 코드를 유지한다.

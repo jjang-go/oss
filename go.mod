@@ -17,6 +17,7 @@ require (
 	github.com/wailsapp/wails/v2 v2.17.6
 	github.com/zalando/go-keyring v0.2.9
 	go.uber.org/zap v1.28.0
+	golang.org/x/net v0.65.0
 	golang.org/x/text v0.45.0
 )
 
@@ -84,7 +85,6 @@ require (
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	go.uber.org/multierr v1.10.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/crypto v0.57.0 // indirect
-	golang.org/x/net v0.60.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )

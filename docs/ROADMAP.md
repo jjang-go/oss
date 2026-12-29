@@ -22,7 +22,7 @@
 | **Phase 1 (MVP)** | 완료 | 공용 `pkg/ossfs` 코어 + AWS S3 / S3 호환 드라이버 + 증분 동기화 + CLI | `pkg/ossfs`, `driver/memory`, `driver/s3`, `internal/config`, `cmd/oss` | [phase1-core-cli.md](./specs/phase1-core-cli.md) |
 | **Phase 2** | 완료 | Bubbletea TUI 및 무중계 우선 마이그레이션 엔진 + 영문 오류·zap·i18n 기반 | `internal/logging`, `internal/i18n`, `internal/migrate`, `internal/tui`, `oss migrate`, `oss tui` | [phase2-tui-migration.md](./specs/phase2-tui-migration.md) |
 | **Phase 3** | 완료 | 웹 UI 및 Wails 데스크톱 앱 | `internal/app`, `internal/server`, `cmd/oss-server`(Echo v5), `web/`(React+Tailwind+shadcn/ui), `desktop/`(Wails) | [phase3-web-desktop.md](./specs/phase3-web-desktop.md) |
-| **Phase 4** | 초안 | OS 파일 탐색기 마운트 | `cmd/oss-mount`(Linux FUSE, macOS NFS/WebDAV 브리지 또는 FUSE-T, Windows WinFsp) | [phase4-mount.md](./specs/phase4-mount.md) |
+| **Phase 4** | 완료 | OS 파일 탐색기 마운트 | `internal/mount`, `cmd/oss-mount`(macOS·Linux·Windows WebDAV 브리지, 캐시·쓰기 버퍼·ETag 충돌 감지) | [phase4-mount.md](./specs/phase4-mount.md) |
 
 ## 의존 순서
 

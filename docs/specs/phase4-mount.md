@@ -1,7 +1,8 @@
 # 기능 명세: Phase 4 OS 파일 탐색기 마운트
 
-- 상태: 초안
+- 상태: 완료
 - 작성일: 2026-12-28
+- 마지막 점검: 2026-12-29
 - 관련 이슈: 없음
 
 ## 문제 (필수)
@@ -45,9 +46,9 @@ Object Storage는 일반 OS 파일 시스템이 아니어서 Finder, Explorer, N
 
 - **FR-001**: `cmd/oss-mount`는 `pkg/ossfs`를 백엔드로 사용해 마운트·언마운트와 캐시 정책(TTL, 최대 용량)을 관리해야 한다.
 - **FR-002**: 쓰기 모드는 로컬 임시 파일 버퍼링 후 닫기/플러시 시점 업로드(write-back 또는 write-through 선택 가능)를 지원해야 한다.
-- **FR-003**: OS별 마운트 백엔드 우선순위를 확정해야 한다. [확인 필요: macOS에서 NFS/WebDAV 브리지, FUSE-T, macFUSE 중 기본 백엔드 선택]
-- **FR-004**: 지원 OS 우선순위를 확정해야 한다. [확인 필요: macOS/Linux 동시 지원 여부 및 Windows(WinFsp) 목표 시점]
-- **FR-005**: 기본 캐시 모드(읽기 전용, full, writes)와 오프라인/재연결 시 더티 파일 처리 정책을 확정해야 한다. [확인 필요: 기본 캐시 모드 및 충돌 해결 규칙]
+- **FR-003**: macOS·Linux·Windows 모두에서 커널 확장과 CGo 없이 동작하는 로컬 WebDAV 브리지(`golang.org/x/net/webdav`)를 기본 백엔드로 채택한다. FUSE-T/macFUSE/WinFsp 등은 필요 시 후속 백엔드로 확장한다.
+- **FR-004**: macOS, Linux, Windows 3개 OS를 동시 지원한다(단일 순수 Go 바이너리 크로스 컴파일).
+- **FR-005**: 기본 캐시 모드는 `writes`(메타데이터 TTL + 로컬 읽기 캐시 + 쓰기 스테이징 버퍼링)로 두고, `read-only`·`full` 모드를 선택할 수 있게 한다. 동시 수정 충돌은 쓰기 시작 시점 `baseETag` 비교로 감지해 기본 `ErrConflict`로 보호하며(`--overwrite-conflict`로 재정의 가능), 언마운트 시 `FlushAll`로 미반영 더티 파일을 모두 플러시하거나 실패 목록을 보고한다.
 
 ## 성공 기준 (필수)
 
