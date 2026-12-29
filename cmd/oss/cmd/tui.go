@@ -48,7 +48,14 @@ func newTUICmd(opts *Options) *cobra.Command {
 					continue
 				}
 				seen[n] = struct{}{}
-				store, openErr := opts.StoreOpener(cmd.Context(), cfg.Profiles[n])
+				resolved, resErr := cfg.Profiles[n].ResolveSecrets(opts.SecretStore)
+				if resErr != nil {
+					for _, e := range entries {
+						_ = e.Store.Close()
+					}
+					return resErr
+				}
+				store, openErr := opts.StoreOpener(cmd.Context(), resolved)
 				if openErr != nil {
 					for _, e := range entries {
 						_ = e.Store.Close()

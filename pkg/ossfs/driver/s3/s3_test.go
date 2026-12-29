@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -292,5 +294,55 @@ func TestS3CompatDriverOperations(t *testing.T) {
 
 	if err := store.Delete(ctx, "hello.txt"); err != nil {
 		t.Fatalf("Delete 실패: %v", err)
+	}
+}
+
+func TestS3AuthModes(t *testing.T) {
+	ctx := context.Background()
+
+	// 임시 AWS config 파일로 실제 ~/.aws를 건드리지 않고 native + aws_profile을 검증한다.
+	dir := t.TempDir()
+	awsCfgPath := filepath.Join(dir, "config")
+	awsCredsPath := filepath.Join(dir, "credentials")
+	if err := os.WriteFile(awsCfgPath, []byte("[profile test-native]\nregion = ap-northeast-2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(awsCredsPath, []byte("[test-native]\naws_access_key_id = mock-ak\naws_secret_access_key = mock-sk\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", awsCfgPath)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", awsCredsPath)
+
+	// native 모드 + aws_profile: 정적 키 없이도 공유 설정 프로파일로 클라이언트 생성이 가능해야 한다.
+	nativeStore, err := ossfs.Open(ctx, ossfs.DriverConfig{
+		Driver: "s3",
+		Bucket: "native-bucket",
+		Region: "ap-northeast-2",
+		Auth: ossfs.AuthConfig{
+			Mode:    "native",
+			Profile: "test-native",
+		},
+	})
+	if err != nil {
+		t.Fatalf("native mode should build store without static keys: %v", err)
+	}
+	_ = nativeStore.Close()
+
+	// static 모드에서 키가 비어 있으면 오류를 반환해야 한다.
+	if _, err := ossfs.Open(ctx, ossfs.DriverConfig{
+		Driver: "s3-compat",
+		Bucket: "compat-bucket",
+		Auth:   ossfs.AuthConfig{Mode: "static"},
+	}); err == nil {
+		t.Fatalf("static mode without credentials must return error")
+	}
+
+	// 알 수 없는 auth mode는 거부해야 한다.
+	if _, err := ossfs.Open(ctx, ossfs.DriverConfig{
+		Driver: "s3",
+		Bucket: "b",
+		Auth:   ossfs.AuthConfig{Mode: "unknown-mode"},
+	}); err == nil {
+		t.Fatalf("unknown auth mode must return error")
 	}
 }

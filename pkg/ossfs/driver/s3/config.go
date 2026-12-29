@@ -5,6 +5,7 @@ package s3
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -43,14 +44,45 @@ func New(ctx context.Context, cfg ossfs.DriverConfig, isCompat bool) (*Store, er
 		region = "us-east-1"
 	}
 
-	loadOpts := make([]func(*awsconfig.LoadOptions) error, 0, 2)
+	authMode := strings.ToLower(strings.TrimSpace(cfg.Auth.Mode))
+	accessKey := cfg.Auth.AccessKey
+	if accessKey == "" {
+		accessKey = cfg.AccessKey
+	}
+	secretKey := cfg.Auth.SecretKey
+	if secretKey == "" {
+		secretKey = cfg.SecretKey
+	}
+	sessionToken := cfg.Auth.SessionToken
+	if sessionToken == "" {
+		sessionToken = cfg.SessionToken
+	}
+
+	loadOpts := make([]func(*awsconfig.LoadOptions) error, 0, 3)
 	if region != "" {
 		loadOpts = append(loadOpts, awsconfig.WithRegion(region))
 	}
-	if cfg.AccessKey != "" || cfg.SecretKey != "" {
+	if cfg.Auth.Profile != "" {
+		loadOpts = append(loadOpts, awsconfig.WithSharedConfigProfile(cfg.Auth.Profile))
+	}
+
+	switch authMode {
+	case "", "native", "default":
+		// native/default 모드에서는 정적 키가 함께 넘어온 경우(하위 호환)에만 정적 프로바이더를 쓴다.
+		if authMode == "" && (accessKey != "" || secretKey != "") {
+			loadOpts = append(loadOpts, awsconfig.WithCredentialsProvider(
+				credentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken),
+			))
+		}
+	case "static", "env", "keyring":
+		if accessKey == "" || secretKey == "" {
+			return nil, fmt.Errorf("s3: auth mode %q requires non-empty access key and secret key", authMode)
+		}
 		loadOpts = append(loadOpts, awsconfig.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(cfg.AccessKey, cfg.SecretKey, cfg.SessionToken),
+			credentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken),
 		))
+	default:
+		return nil, fmt.Errorf("s3: unsupported auth mode %q (valid: native, env, keyring, static)", authMode)
 	}
 
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOpts...)

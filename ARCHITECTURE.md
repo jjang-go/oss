@@ -10,7 +10,7 @@
 
 ### `pkg/ossfs`
 
-외부 프로젝트에서도 단독으로 재사용할 수 있는 표준 라이브러리 전용 Object Storage 공용 패키지다. 핵심 이름: `Store`, `Logger`, `Field`, `NopLogger`, `ObjectInfo`, `ListOptions`, `ListPage`, `GetOptions`, `PutOptions`, `CleanKey`, `CleanPrefix`, `ServerSideCopier`, `BatchDeleter`, `Presigner`, `AsCapability`, `AsIOFS`, `Register`, `Open`, `WithLogging`, `WithRetry`, `WithProgress`, `ComputeFileDigests`, `ComputeMultipartETag`, `CompareStrategy`, `AutoStrategy`, `ETagStrategy`, `SizeModTimeStrategy`, `Syncer`, `Reason*`.
+외부 프로젝트에서도 단독으로 재사용할 수 있는 표준 라이브러리 전용 Object Storage 공용 패키지다. 핵심 이름: `Store`, `Logger`, `Field`, `NopLogger`, `AuthConfig`, `DriverConfig`, `ObjectInfo`, `ListOptions`, `ListPage`, `GetOptions`, `PutOptions`, `CleanKey`, `CleanPrefix`, `ServerSideCopier`, `BatchDeleter`, `Presigner`, `AsCapability`, `AsIOFS`, `Register`, `Open`, `WithLogging`, `WithRetry`, `WithProgress`, `ComputeFileDigests`, `ComputeMultipartETag`, `CompareStrategy`, `AutoStrategy`, `ETagStrategy`, `SizeModTimeStrategy`, `Syncer`, `Reason*`.
 
 ### `pkg/ossfs/driver/memory`
 
@@ -22,7 +22,11 @@ AWS SDK for Go v2 기반 `s3` 및 `s3-compat` 드라이버다. `s3-compat`은 �
 
 ### `internal/config`
 
-Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일 및 기본 표시 언어(`Language`)를 관리한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `Masked`, `ToDriverConfig`, `ResolveProfile`.
+Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일, 인증 참조(`auth_mode`, `aws_profile`, `*_env`, `secret_ref`), 기본 표시 언어(`Language`)를 관리한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `Masked`, `ResolveSecrets`, `ToDriverConfig`, `ResolveProfile`.
+
+### `internal/secret`
+
+`zalando/go-keyring`으로 macOS Keychain, Linux Secret Service, Windows Credential Manager를 단일 인터페이스로 감싸는 크로스플랫폼 비밀값 저장소다. 핵심 이름: `Store`, `OSKeyring`, `MemoryStore`, `ParseKeyringRef`, `ResolveRef`, `DefaultService`.
 
 ### `internal/logging`
 
@@ -42,7 +46,7 @@ Bubbletea + Lipgloss 기반 대화형 탐색기다. 런타임 언어 전환(`L` 
 
 ### `cmd/oss`
 
-Cobra 기반 CLI 진입점과 서브커맨드(`profile`, `ls`, `stat`, `cp`, `rm`, `sync`, `migrate`, `tui`)다. 핵심 이름: `NewRootCmd`, `Options`, `StoreOpener`.
+Cobra 기반 CLI 진입점과 서브커맨드(`auth`, `profile`, `ls`, `stat`, `cp`, `rm`, `sync`, `migrate`, `tui`)다. 핵심 이름: `NewRootCmd`, `Options`, `StoreOpener`.
 
 ### 예약 디렉터리
 
@@ -53,7 +57,7 @@ Cobra 기반 CLI 진입점과 서브커맨드(`profile`, `ls`, `stat`, `cp`, `rm
 
 ## 불변조건
 
-- `pkg/ossfs`는 표준 라이브러리만 사용하며 `cobra`, `viper`, `zap`, `go-i18n`, `echo`, `bubbletea`, `wails`에 의존하지 않는다.
+- `pkg/ossfs`는 표준 라이브러리만 사용하며 `cobra`, `viper`, `zap`, `go-i18n`, `go-keyring`, `echo`, `bubbletea`, `wails`에 의존하지 않는다.
 - 런타임 오류 원문과 구조화 로그는 영어로 통일한다.
 - 도메인(`pkg/ossfs`, `internal/migrate`)은 자연어 문장 대신 영문 코드(`Reason*`)만 반환하고, `--json` 및 API 출력은 로케일과 무관하게 영문 코드를 유지한다.
 - 모든 `internal/i18n/locales/*.json`은 기준 카탈로그 `en.json`과 동일한 키 집합을 유지한다.

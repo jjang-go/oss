@@ -5,6 +5,10 @@
   "cli.profile.header.bucket": "버킷",
   "cli.profile.header.region": "리전",
   "cli.profile.header.endpoint": "엔드포인트",
+  "cli.profile.header.auth_mode": "인증 방식",
+  "cli.profile.header.aws_profile": "AWS 프로파일",
+  "cli.profile.header.secret_ref": "비밀값 참조",
+  "cli.profile.header.secret_key_env": "비밀키 환경변수",
   "cli.profile.header.access_key": "액세스키",
   "cli.profile.header.secret_key": "비밀키",
   "cli.profile.header.session_token": "세션토큰",
@@ -84,5 +88,8 @@
   "tui.status.cancelled": "취소됨",
   "tui.status.lang_changed": "언어 전환됨: {{.Lang}}",
   "tui.confirm_delete": "{{.Key}} 삭제할까요? [y/N]",
-  "tui.help": "j/k 이동  enter 열기  backspace 상위  / 필터  p 프로파일  r 새로고침  d 삭제  L 언어  q 종료"
+  "tui.help": "j/k 이동  enter 열기  backspace 상위  / 필터  p 프로파일  r 새로고침  d 삭제  L 언어  q 종료",
+  "cli.auth.saved": "OS 키체인에 비밀값 저장됨: {{.Ref}}",
+  "cli.auth.deleted": "OS 키체인에서 비밀값 삭제됨: {{.Ref}}",
+  "cli.auth.check_ok": "인증 설정 확인 완료 (프로파일: {{.Profile}}, 방식: {{.Mode}})"
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/jjang-go/oss/internal/secret"
 	"github.com/jjang-go/oss/pkg/ossfs"
 )
 
@@ -21,9 +22,15 @@ type ProfileConfig struct {
 	Bucket                 string `mapstructure:"bucket" json:"bucket"`
 	Region                 string `mapstructure:"region" json:"region,omitempty"`
 	Endpoint               string `mapstructure:"endpoint" json:"endpoint,omitempty"`
+	AuthMode               string `mapstructure:"auth_mode" json:"authMode,omitempty"`
+	AWSProfile             string `mapstructure:"aws_profile" json:"awsProfile,omitempty"`
 	AccessKey              string `mapstructure:"access_key" json:"accessKey,omitempty"`
 	SecretKey              string `mapstructure:"secret_key" json:"secretKey,omitempty"`
 	SessionToken           string `mapstructure:"session_token" json:"sessionToken,omitempty"`
+	AccessKeyEnv           string `mapstructure:"access_key_env" json:"accessKeyEnv,omitempty"`
+	SecretKeyEnv           string `mapstructure:"secret_key_env" json:"secretKeyEnv,omitempty"`
+	SessionTokenEnv        string `mapstructure:"session_token_env" json:"sessionTokenEnv,omitempty"`
+	SecretRef              string `mapstructure:"secret_ref" json:"secretRef,omitempty"`
 	UsePathStyle           *bool  `mapstructure:"use_path_style" json:"usePathStyle,omitempty"`
 	DisableDefaultChecksum *bool  `mapstructure:"disable_default_checksum" json:"disableDefaultChecksum,omitempty"`
 	PartSizeMB             int64  `mapstructure:"part_size_mb" json:"partSizeMB,omitempty"`
@@ -50,13 +57,55 @@ func (p ProfileConfig) Masked() ProfileConfig {
 	return cp
 }
 
+// ResolveSecrets는 *_env 환경 변수와 secret_ref(keyring:// 또는 env://) 참조를 해석한 새 복사본을 반환한다.
+// 원본 ProfileConfig는 변경하지 않으므로 출력 시에는 항상 원본 Masked()를 사용할 수 있다.
+func (p ProfileConfig) ResolveSecrets(store secret.Store) (ProfileConfig, error) {
+	cp := p
+	if cp.AccessKeyEnv != "" && cp.AccessKey == "" {
+		v, ok := os.LookupEnv(cp.AccessKeyEnv)
+		if !ok || v == "" {
+			return ProfileConfig{}, fmt.Errorf("config: environment variable %q is not set", cp.AccessKeyEnv)
+		}
+		cp.AccessKey = v
+	}
+	if cp.SecretKeyEnv != "" && cp.SecretKey == "" {
+		v, ok := os.LookupEnv(cp.SecretKeyEnv)
+		if !ok || v == "" {
+			return ProfileConfig{}, fmt.Errorf("config: environment variable %q is not set", cp.SecretKeyEnv)
+		}
+		cp.SecretKey = v
+	}
+	if cp.SessionTokenEnv != "" && cp.SessionToken == "" {
+		v, ok := os.LookupEnv(cp.SessionTokenEnv)
+		if !ok || v == "" {
+			return ProfileConfig{}, fmt.Errorf("config: environment variable %q is not set", cp.SessionTokenEnv)
+		}
+		cp.SessionToken = v
+	}
+	if cp.SecretRef != "" && cp.SecretKey == "" {
+		v, err := secret.ResolveRef(cp.SecretRef, store)
+		if err != nil {
+			return ProfileConfig{}, fmt.Errorf("config: failed to resolve secret_ref: %w", err)
+		}
+		cp.SecretKey = v
+	}
+	return cp, nil
+}
+
 // ToDriverConfig는 ProfileConfig를 ossfs.DriverConfig로 변환한다.
 func (p ProfileConfig) ToDriverConfig() ossfs.DriverConfig {
 	cfg := ossfs.DriverConfig{
-		Driver:       p.Driver,
-		Bucket:       p.Bucket,
-		Region:       p.Region,
-		Endpoint:     p.Endpoint,
+		Driver:   p.Driver,
+		Bucket:   p.Bucket,
+		Region:   p.Region,
+		Endpoint: p.Endpoint,
+		Auth: ossfs.AuthConfig{
+			Mode:         p.AuthMode,
+			Profile:      p.AWSProfile,
+			AccessKey:    p.AccessKey,
+			SecretKey:    p.SecretKey,
+			SessionToken: p.SessionToken,
+		},
 		AccessKey:    p.AccessKey,
 		SecretKey:    p.SecretKey,
 		SessionToken: p.SessionToken,

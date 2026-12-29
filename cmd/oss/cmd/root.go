@@ -15,6 +15,7 @@ import (
 	"github.com/jjang-go/oss/internal/config"
 	"github.com/jjang-go/oss/internal/i18n"
 	"github.com/jjang-go/oss/internal/logging"
+	"github.com/jjang-go/oss/internal/secret"
 	"github.com/jjang-go/oss/pkg/ossfs"
 )
 
@@ -29,6 +30,7 @@ type Options struct {
 	Verbose      bool
 	JSONOutput   bool
 	Logger       *zap.Logger
+	SecretStore  secret.Store
 	ConfigLoader func(path string) (*config.AppConfig, error)
 	StoreOpener  StoreOpener
 }
@@ -37,6 +39,9 @@ type Options struct {
 func NewRootCmd(opts *Options) *cobra.Command {
 	if opts == nil {
 		opts = &Options{}
+	}
+	if opts.SecretStore == nil {
+		opts.SecretStore = secret.OSKeyring{}
 	}
 	if opts.ConfigLoader == nil {
 		opts.ConfigLoader = config.Load
@@ -76,6 +81,7 @@ func NewRootCmd(opts *Options) *cobra.Command {
 	pf.BoolVar(&opts.JSONOutput, "json", false, "Output results as JSON")
 
 	root.AddCommand(
+		newAuthCmd(opts),
 		newProfileCmd(opts),
 		newLsCmd(opts),
 		newStatCmd(opts),
@@ -134,11 +140,15 @@ func (o *Options) openStore(ctx context.Context) (ossfs.Store, config.ProfileCon
 	if err != nil {
 		return nil, config.ProfileConfig{}, cfg, loc, err
 	}
-	store, err := o.StoreOpener(ctx, prof)
+	resolved, err := prof.ResolveSecrets(o.SecretStore)
 	if err != nil {
 		return nil, config.ProfileConfig{}, cfg, loc, err
 	}
-	return store, prof, cfg, loc, nil
+	store, err := o.StoreOpener(ctx, resolved)
+	if err != nil {
+		return nil, config.ProfileConfig{}, cfg, loc, err
+	}
+	return store, resolved, cfg, loc, nil
 }
 
 func writeJSON(w io.Writer, v any) error {

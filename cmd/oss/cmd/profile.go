@@ -116,6 +116,18 @@ func newProfileShowCmd(opts *Options) *cobra.Command {
 			if masked.Endpoint != "" {
 				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.endpoint"), masked.Endpoint)
 			}
+			if masked.AuthMode != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.auth_mode"), masked.AuthMode)
+			}
+			if masked.AWSProfile != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.aws_profile"), masked.AWSProfile)
+			}
+			if masked.SecretRef != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.secret_ref"), masked.SecretRef)
+			}
+			if masked.SecretKeyEnv != "" {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.secret_key_env"), masked.SecretKeyEnv)
+			}
 			if masked.AccessKey != "" {
 				_, _ = fmt.Fprintf(out, "%s: %s\n", loc.T("cli.profile.header.access_key"), masked.AccessKey)
 			}
