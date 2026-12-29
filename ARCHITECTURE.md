@@ -10,11 +10,11 @@
 
 ### `pkg/ossfs`
 
-외부 프로젝트에서도 단독으로 재사용할 수 있는 표준 라이브러리 전용 Object Storage 공용 패키지다. 핵심 이름: `Store`, `Logger`, `Field`, `NopLogger`, `AuthConfig`, `DriverConfig`, `ObjectInfo`, `ListOptions`, `ListPage`, `GetOptions`, `PutOptions`, `CleanKey`, `CleanPrefix`, `ServerSideCopier`, `BatchDeleter`, `Presigner`, `AsCapability`, `AsIOFS`, `Register`, `Open`, `WithLogging`, `WithRetry`, `WithProgress`, `ComputeFileDigests`, `ComputeMultipartETag`, `CompareStrategy`, `AutoStrategy`, `ETagStrategy`, `SizeModTimeStrategy`, `Syncer`, `Reason*`.
+외부 프로젝트에서도 단독으로 재사용할 수 있는 표준 라이브러리 전용 Object Storage 공용 패키지다. 핵심 이름: `Store`, `Logger`, `Field`, `NopLogger`, `AuthConfig`, `DriverConfig`, `ObjectInfo`, `ListOptions`, `ListPage`, `GetOptions`, `PutOptions`, `CleanKey`, `CleanPrefix`, `ServerSideCopier`, `BatchDeleter`, `Presigner`, `CompletedPart`, `MultipartInitOptions`, `MultipartUploader`, `URLCopyOptions`, `URLCopier`, `AsCapability`, `AsMultipartUploader`, `AsURLCopier`, `AsIOFS`, `Register`, `Open`, `WithLogging`, `WithRetry`, `WithProgress`, `ComputeFileDigests`, `ComputeMultipartETag`, `CompareStrategy`, `AutoStrategy`, `ETagStrategy`, `SizeModTimeStrategy`, `Syncer`, `Reason*`.
 
 ### `pkg/ossfs/driver/memory`
 
-테스트와 로컬 시뮬레이션을 위한 스레드 안전한 인메모리 드라이버다. `ContentMD5`·`ChecksumSHA256` 검증과 `ServerSideCopier`, `BatchDeleter`를 구현한다. 핵심 이름: `Store`, `New`.
+테스트와 로컬 시뮬레이션을 위한 스레드 안전한 인메모리 드라이버다. `ContentMD5`·`ChecksumSHA256` 검증과 `ServerSideCopier`, `BatchDeleter`, `MultipartUploader`를 구현한다. 핵심 이름: `Store`, `New`, `ActiveMultipartCount`.
 
 ### `pkg/ossfs/driver/s3`
 
@@ -38,7 +38,7 @@ Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.ya
 
 ### `internal/migrate`
 
-로컬 중계를 최소화하는 전략 기반 마이그레이션 엔진이다(`ServerSideCopy` → `ManagedTransfer` → `StreamingWorker`). 핵심 이름: `Engine`, `Endpoint`, `Strategy`, `ManagedTransferProvider`, `RegisterManagedProvider`, `MigrationPlan`, `MigrationReport`.
+로컬 중계를 최소화하는 전략 기반 마이그레이션 엔진이다(`ServerSideCopy` → `URLPull` → `ManagedTransfer` 목적지 Pull 우선·출발지 Push 차선 → `StreamingWorker` 파이프/병렬 Range 멀티파트). 부분 이전(단일 키, Glob `Include`/`Exclude`, 명시적 `Keys`), 임시 CSV 매니페스트 수명주기, 소량 전송 임계치 자동 전환을 지원한다. 핵심 이름: `Engine`, `Endpoint`, `Options`, `Strategy`, `URLPullStrategy`, `TransferDirection`, `DirectionPull`, `DirectionPush`, `ManagedCapabilities`, `ManagedBatchProvider`, `ManagedBatchRequest`, `ManagedTransferProvider`, `RegisterManagedProvider`, `RegisterManagedBatchProvider`, `FindManagedBatchProvider`, `FilterOptions`, `ParseKeysReader`, `LoadKeysFile`, `MigrationPlan`, `MigrationReport`.
 
 ### `internal/tui`
 

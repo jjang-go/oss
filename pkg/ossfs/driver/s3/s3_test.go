@@ -346,3 +346,103 @@ func TestS3AuthModes(t *testing.T) {
 		t.Fatalf("unknown auth mode must return error")
 	}
 }
+
+func TestS3MultipartUploaderCapability(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		sawPartOrder   []string
+		sawAbortCtxOK  bool
+		sawContentMD5s int
+		completeBody   string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		q := r.URL.Query()
+		key := strings.TrimPrefix(r.URL.Path, "/mp-bucket/")
+
+		switch {
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><Bucket>mp-bucket</Bucket><Key>`+key+`</Key><UploadId>up-1</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut && q.Get("uploadId") == "up-1":
+			body, _ := io.ReadAll(r.Body)
+			if r.Header.Get("Content-MD5") != "" {
+				sawContentMD5s++
+			}
+			sum := md5.Sum(body)
+			sawPartOrder = append(sawPartOrder, q.Get("partNumber"))
+			w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:])+`"`)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && q.Get("uploadId") == "up-1":
+			b, _ := io.ReadAll(r.Body)
+			completeBody = string(b)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><Bucket>mp-bucket</Bucket><Key>`+key+`</Key><ETag>"abc-2"</ETag></CompleteMultipartUploadResult>`)
+		case r.Method == http.MethodHead:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodDelete && q.Get("uploadId") == "up-1":
+			sawAbortCtxOK = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	store, err := ossfs.Open(ctx, ossfs.DriverConfig{
+		Driver:    "s3-compat",
+		Bucket:    "mp-bucket",
+		Endpoint:  srv.URL,
+		AccessKey: "ak",
+		SecretKey: "sk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp, ok := ossfs.AsMultipartUploader(store)
+	if !ok {
+		t.Fatalf("s3 store must implement MultipartUploader")
+	}
+
+	uid, err := mp.CreateMultipart(ctx, "large.bin", ossfs.MultipartInitOptions{ContentType: "application/octet-stream"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := []byte("part-two-data")
+	p1 := []byte("part-one-data")
+	sum2 := md5.Sum(p2)
+	sum1 := md5.Sum(p1)
+
+	// 역순 업로드 후 CompleteMultipart가 파트 번호 오름차순으로 정렬하는지 확인한다.
+	cp2, err := mp.UploadPart(ctx, "large.bin", uid, 2, bytes.NewReader(p2), int64(len(p2)), hex.EncodeToString(sum2[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp1, err := mp.UploadPart(ctx, "large.bin", uid, 1, bytes.NewReader(p1), int64(len(p1)), hex.EncodeToString(sum1[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := mp.CompleteMultipart(ctx, "large.bin", uid, []ossfs.CompletedPart{cp2, cp1}, ossfs.MultipartInitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.MultipartPartCount != 2 || info.ETag != "abc-2" || sawContentMD5s != 2 {
+		t.Fatalf("unexpected complete info: %+v md5s=%d", info, sawContentMD5s)
+	}
+	if strings.Index(completeBody, "<PartNumber>1</PartNumber>") > strings.Index(completeBody, "<PartNumber>2</PartNumber>") {
+		t.Fatalf("CompleteMultipart parts were not sorted: %s", completeBody)
+	}
+
+	// 취소된 부모 컨텍스트에서도 AbortMultipart가 서버에 전달되어야 한다.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := mp.AbortMultipart(canceledCtx, "large.bin", uid); err != nil {
+		t.Fatalf("AbortMultipart with canceled parent ctx failed: %v", err)
+	}
+	if !sawAbortCtxOK {
+		t.Fatalf("expected AbortMultipart HTTP DELETE to reach server")
+	}
+}

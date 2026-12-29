@@ -3,6 +3,9 @@ package memory_test
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"testing"
@@ -73,5 +76,86 @@ func TestMemoryStoreCRUDAndCapabilities(t *testing.T) {
 	}
 	if _, err := store.Stat(ctx, "dir/b.txt"); !errors.Is(err, ossfs.ErrNotFound) {
 		t.Fatalf("삭제 후 ErrNotFound 기대, 실제=%v", err)
+	}
+}
+
+func TestMemoryMultipartUploader(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New(1024)
+	mp, ok := ossfs.AsMultipartUploader(store)
+	if !ok {
+		t.Fatalf("memory.Store must implement MultipartUploader")
+	}
+
+	p1 := []byte("hello-")
+	p2 := []byte("multipart-")
+	p3 := []byte("world!")
+	all := append(append(append([]byte(nil), p1...), p2...), p3...)
+	wantSHA := sha256.Sum256(all)
+	wantSHAHex := hex.EncodeToString(wantSHA[:])
+
+	uid, err := mp.CreateMultipart(ctx, "mp/doc.txt", ossfs.MultipartInitOptions{
+		ContentType:    "text/plain",
+		ChecksumSHA256: wantSHAHex,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.ActiveMultipartCount() != 1 {
+		t.Fatalf("expected 1 active upload, got %d", store.ActiveMultipartCount())
+	}
+
+	// MD5 불일치 파트 거부 검증
+	if _, err := mp.UploadPart(ctx, "mp/doc.txt", uid, 1, bytes.NewReader(p1), int64(len(p1)), "00000000000000000000000000000000"); !errors.Is(err, ossfs.ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch, got %v", err)
+	}
+
+	md5Hex := func(b []byte) string {
+		s := md5.Sum(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	// 역순(2, 3, 1) 업로드 후 병합 순서 검증
+	cp2, err := mp.UploadPart(ctx, "mp/doc.txt", uid, 2, bytes.NewReader(p2), int64(len(p2)), md5Hex(p2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp3, err := mp.UploadPart(ctx, "mp/doc.txt", uid, 3, bytes.NewReader(p3), int64(len(p3)), md5Hex(p3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp1, err := mp.UploadPart(ctx, "mp/doc.txt", uid, 1, bytes.NewReader(p1), int64(len(p1)), md5Hex(p1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := mp.CompleteMultipart(ctx, "mp/doc.txt", uid, []ossfs.CompletedPart{cp2, cp3, cp1}, ossfs.MultipartInitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.ActiveMultipartCount() != 0 || info.MultipartPartCount != 3 || info.Checksums.SHA256 != wantSHAHex {
+		t.Fatalf("unexpected complete state: active=%d info=%+v", store.ActiveMultipartCount(), info)
+	}
+
+	rc, _, err := store.Get(ctx, "mp/doc.txt", ossfs.GetOptions{RangeEnd: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(got, all) {
+		t.Fatalf("merged content mismatch: got=%q want=%q", string(got), string(all))
+	}
+
+	// AbortMultipart 회수 검증
+	uid2, err := mp.CreateMultipart(ctx, "mp/cancel.txt", ossfs.MultipartInitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mp.AbortMultipart(ctx, "mp/cancel.txt", uid2); err != nil {
+		t.Fatal(err)
+	}
+	if store.ActiveMultipartCount() != 0 {
+		t.Fatalf("expected 0 active uploads after abort, got %d", store.ActiveMultipartCount())
 	}
 }

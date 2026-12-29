@@ -46,8 +46,10 @@ const (
 	ReasonLocalMissing         = "local_missing"
 	ReasonForceTransfer        = "force_transfer"
 	ReasonRemoteExtra          = "remote_extra"
-	ReasonLocalExtra           = "local_extra"
-	ReasonEmptyRelativePath    = "empty_relative_path"
+	ReasonLocalExtra               = "local_extra"
+	ReasonEmptyRelativePath        = "empty_relative_path"
+	ReasonBelowManagedThreshold    = "below_managed_threshold"
+	ReasonManagedFilterUnsupported = "managed_filter_unsupported"
 )
 
 // CompareResult는 비교 전략의 판정 결과와 이유 문자열을 담는다.
