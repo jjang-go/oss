@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -543,12 +544,143 @@ func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, par
 	return info, nil
 }
 
-// AbortMultipart는 로컬 멀티파트 세션을 제거한다. 커밋되지 않은 스테이징 블록은 Azure가 자동 정리한다(MultipartUploader 구현).
-func (s *Store) AbortMultipart(_ context.Context, _ string, uploadID string) error {
+// AbortMultipart는 로컬 멀티파트 세션을 제거한다.
+// 커밋된 기존 블롭이 없을 때만 빈 CommitBlockList 후 Delete로 미커밋 스테이징 블록을 즉시 회수한다(MultipartUploader 구현).
+func (s *Store) AbortMultipart(ctx context.Context, key, uploadID string) error {
 	s.mu.Lock()
 	delete(s.uploads, uploadID)
 	s.mu.Unlock()
+
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return nil
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	bc := s.containerClient.NewBlobClient(clean)
+	if _, err := bc.GetProperties(cleanCtx, nil); err == nil {
+		// 이미 커밋된 정상 블롭이 존재하면 덮어쓰거나 삭제하지 않는다.
+		return nil
+	} else if !errors.Is(mapAzError(err, clean), ossfs.ErrNotFound) {
+		return nil
+	}
+
+	bb := s.containerClient.NewBlockBlobClient(clean)
+	// 미커밋 블록만 있는 블롭은 빈 블록 목록 커밋 후 즉시 삭제해 정리한다.
+	if _, err := bb.CommitBlockList(cleanCtx, []string{}, nil); err != nil {
+		return nil
+	}
+	_, _ = bc.Delete(cleanCtx, nil)
 	return nil
+}
+
+// ListParts는 Azure GetBlockList(Uncommitted)에서 지정 uploadID의 블록 목록을 반환한다(MultipartLister 구현).
+func (s *Store) ListParts(ctx context.Context, key, uploadID string) ([]ossfs.UploadedPart, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return nil, err
+	}
+	bb := s.containerClient.NewBlockBlobClient(clean)
+	resp, err := bb.GetBlockList(ctx, blockblob.BlockListTypeUncommitted, nil)
+	if err != nil {
+		mapped := mapAzError(err, clean)
+		if errors.Is(mapped, ossfs.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, mapped
+	}
+	var parts []ossfs.UploadedPart
+	for _, blk := range resp.UncommittedBlocks {
+		if blk == nil || blk.Name == nil {
+			continue
+		}
+		uid, partNum, ok := parseBlockID(*blk.Name)
+		if !ok || uid != uploadID {
+			continue
+		}
+		var sz int64
+		if blk.Size != nil {
+			sz = *blk.Size
+		}
+		parts = append(parts, ossfs.UploadedPart{
+			PartNumber: partNum,
+			Size:       sz,
+		})
+	}
+	sort.Slice(parts, func(i, j int) bool { return parts[i].PartNumber < parts[j].PartNumber })
+	return parts, nil
+}
+
+// ListMultipartUploads는 미커밋 블록이 포함된 블롭을 조회해 uploadID별 세션 목록을 반환한다(MultipartLister 구현).
+func (s *Store) ListMultipartUploads(ctx context.Context, prefix string) ([]ossfs.MultipartUploadInfo, error) {
+	cleanPrefix, err := ossfs.CleanPrefix(prefix)
+	if err != nil {
+		return nil, err
+	}
+	var prefixPtr *string
+	if cleanPrefix != "" {
+		prefixPtr = &cleanPrefix
+	}
+	pager := s.containerClient.NewListBlobsFlatPager(&container.ListBlobsFlatOptions{
+		Prefix:  prefixPtr,
+		Include: container.ListBlobsInclude{UncommittedBlobs: true},
+	})
+
+	type sessionKey struct {
+		key string
+		uid string
+	}
+	seen := make(map[sessionKey]ossfs.MultipartUploadInfo)
+	for pager.More() {
+		resp, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, mapAzError(err, cleanPrefix)
+		}
+		for _, item := range resp.Segment.BlobItems {
+			if item == nil || item.Name == nil {
+				continue
+			}
+			blobKey := *item.Name
+			bb := s.containerClient.NewBlockBlobClient(blobKey)
+			bl, bErr := bb.GetBlockList(ctx, blockblob.BlockListTypeUncommitted, nil)
+			if bErr != nil || len(bl.UncommittedBlocks) == 0 {
+				continue
+			}
+			var modTime time.Time
+			if item.Properties != nil && item.Properties.LastModified != nil {
+				modTime = *item.Properties.LastModified
+			}
+			for _, blk := range bl.UncommittedBlocks {
+				if blk == nil || blk.Name == nil {
+					continue
+				}
+				uid, _, ok := parseBlockID(*blk.Name)
+				if !ok {
+					continue
+				}
+				sk := sessionKey{key: blobKey, uid: uid}
+				if _, exists := seen[sk]; !exists {
+					seen[sk] = ossfs.MultipartUploadInfo{
+						Key:       blobKey,
+						UploadID:  uid,
+						Initiated: modTime,
+					}
+				}
+			}
+		}
+	}
+
+	out := make([]ossfs.MultipartUploadInfo, 0, len(seen))
+	for _, info := range seen {
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].UploadID < out[j].UploadID
+	})
+	return out, nil
 }
 
 // CopyFromURL은 Azure 서버가 원격 URL에서 직접 데이터를 Pull하도록 요청한다(URLCopier 구현).
@@ -877,6 +1009,23 @@ func (s *Store) DeleteBatch(ctx context.Context, keys []string) ([]ossfs.DeleteE
 func makeBlockID(uploadID string, partNumber int) string {
 	raw := fmt.Sprintf("%s-%06d", uploadID, partNumber)
 	return base64.StdEncoding.EncodeToString([]byte(raw))
+}
+
+func parseBlockID(blockID string) (uploadID string, partNumber int, ok bool) {
+	raw, err := base64.StdEncoding.DecodeString(blockID)
+	if err != nil {
+		return "", 0, false
+	}
+	s := string(raw)
+	idx := strings.LastIndexByte(s, '-')
+	if idx <= 0 || idx+1 >= len(s) {
+		return "", 0, false
+	}
+	num, err := strconv.Atoi(s[idx+1:])
+	if err != nil || num < 1 {
+		return "", 0, false
+	}
+	return s[:idx], num, true
 }
 
 // toAzureMetadata는 Azure C# 식별자 제약과 ASCII 제약에 맞춰 키·값을 가역 변환하고 oss_sha256을 기록한다.

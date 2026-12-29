@@ -452,6 +452,9 @@ func (s *Store) UploadPart(ctx context.Context, key, uploadID string, partNumber
 	partKey := fmt.Sprintf("%s%s/part-%06d", tempMultipartPrefix, uploadID, partNumber)
 	w := s.bucket.Object(partKey).NewWriter(ctx)
 	w.MD5 = sum[:]
+	w.Metadata = map[string]string{
+		"oss-target-key": clean,
+	}
 	if _, err := w.Write(data); err != nil {
 		_ = w.Close()
 		return ossfs.CompletedPart{}, mapGCSError(err, clean)
@@ -581,6 +584,121 @@ func (s *Store) AbortMultipart(ctx context.Context, _ string, uploadID string) e
 	delete(s.uploads, uploadID)
 	s.mu.Unlock()
 	return nil
+}
+
+// ListParts는 임시 파트 객체(.oss-tmp/multipart/<uploadID>/part-*)를 나열해 업로드된 파트 목록을 반환한다(MultipartLister 구현).
+func (s *Store) ListParts(ctx context.Context, _ string, uploadID string) ([]ossfs.UploadedPart, error) {
+	prefix := fmt.Sprintf("%s%s/part-", tempMultipartPrefix, uploadID)
+	it := s.bucket.Objects(ctx, &storage.Query{Prefix: prefix})
+	var parts []ossfs.UploadedPart
+	for {
+		attrs, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return nil, mapGCSError(err, prefix)
+		}
+		_, partNum, ok := parseGCSPartKey(attrs.Name)
+		if !ok {
+			continue
+		}
+		etag := ""
+		if len(attrs.MD5) > 0 {
+			etag = hex.EncodeToString(attrs.MD5)
+		} else {
+			etag = ossfs.CleanETag(attrs.Etag)
+		}
+		parts = append(parts, ossfs.UploadedPart{
+			PartNumber: partNum,
+			Size:       attrs.Size,
+			ETag:       etag,
+		})
+	}
+	sort.Slice(parts, func(i, j int) bool { return parts[i].PartNumber < parts[j].PartNumber })
+	return parts, nil
+}
+
+// ListMultipartUploads는 .oss-tmp/multipart/ 아래 임시 파트를 uploadID별로 묶어 미완료 세션 목록을 반환한다(MultipartLister 구현).
+func (s *Store) ListMultipartUploads(ctx context.Context, prefix string) ([]ossfs.MultipartUploadInfo, error) {
+	cleanPrefix, err := ossfs.CleanPrefix(prefix)
+	if err != nil {
+		return nil, err
+	}
+	it := s.bucket.Objects(ctx, &storage.Query{Prefix: tempMultipartPrefix})
+	sessions := make(map[string]ossfs.MultipartUploadInfo)
+	for {
+		attrs, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return nil, mapGCSError(err, tempMultipartPrefix)
+		}
+		uid, _, ok := parseGCSPartKey(attrs.Name)
+		if !ok {
+			continue
+		}
+		targetKey := attrs.Metadata["oss-target-key"]
+		if targetKey == "" {
+			targetKey = uid
+		}
+		ts := attrs.Created
+		if ts.IsZero() {
+			ts = attrs.Updated
+		}
+		cur, exists := sessions[uid]
+		if !exists {
+			sessions[uid] = ossfs.MultipartUploadInfo{
+				Key:       targetKey,
+				UploadID:  uid,
+				Initiated: ts,
+			}
+			continue
+		}
+		if cur.Key == uid && targetKey != uid {
+			cur.Key = targetKey
+		}
+		if !ts.IsZero() && (cur.Initiated.IsZero() || ts.Before(cur.Initiated)) {
+			cur.Initiated = ts
+		}
+		sessions[uid] = cur
+	}
+	out := make([]ossfs.MultipartUploadInfo, 0, len(sessions))
+	for _, info := range sessions {
+		if cleanPrefix != "" && !strings.HasPrefix(info.Key, cleanPrefix) {
+			continue
+		}
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].UploadID < out[j].UploadID
+	})
+	return out, nil
+}
+
+func parseGCSPartKey(name string) (uploadID string, partNumber int, ok bool) {
+	if !strings.HasPrefix(name, tempMultipartPrefix) {
+		return "", 0, false
+	}
+	rest := strings.TrimPrefix(name, tempMultipartPrefix)
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 || slash+1 >= len(rest) {
+		return "", 0, false
+	}
+	uid := rest[:slash]
+	base := rest[slash+1:]
+	if !strings.HasPrefix(base, "part-") {
+		return "", 0, false
+	}
+	num, err := strconv.Atoi(strings.TrimPrefix(base, "part-"))
+	if err != nil || num < 1 {
+		return "", 0, false
+	}
+	return uid, num, true
 }
 
 // CanPresign은 오프라인 V4 서명 URL 발급에 필요한 서비스 계정 키 보유 여부를 반환한다.

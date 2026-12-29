@@ -569,3 +569,73 @@ func TestS3Metadata3TierAndUpdateMetadata(t *testing.T) {
 		t.Fatalf("UpdateMetadata result mismatch: %+v", updated)
 	}
 }
+
+func TestS3MultipartListerAndNoSuchUpload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case r.Method == http.MethodGet && q.Has("uploads"):
+			_, _ = io.WriteString(w, `<ListMultipartUploadsResult>
+  <Bucket>b</Bucket>
+  <IsTruncated>false</IsTruncated>
+  <Upload>
+    <Key>dir/big.bin</Key>
+    <UploadId>up-100</UploadId>
+    <Initiated>2026-12-29T00:00:00.000Z</Initiated>
+  </Upload>
+</ListMultipartUploadsResult>`)
+		case r.Method == http.MethodGet && q.Get("uploadId") == "up-100":
+			_, _ = io.WriteString(w, `<ListPartsResult>
+  <Bucket>b</Bucket>
+  <Key>dir/big.bin</Key>
+  <UploadId>up-100</UploadId>
+  <IsTruncated>false</IsTruncated>
+  <Part>
+    <PartNumber>1</PartNumber>
+    <ETag>"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"</ETag>
+    <Size>5242880</Size>
+  </Part>
+  <Part>
+    <PartNumber>2</PartNumber>
+    <ETag>"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"</ETag>
+    <Size>1024</Size>
+  </Part>
+</ListPartsResult>`)
+		case r.Method == http.MethodGet && q.Get("uploadId") == "expired":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `<Error><Code>NoSuchUpload</Code><Message>not found</Message></Error>`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	store, err := ossfs.Open(ctx, ossfs.DriverConfig{
+		Driver:    "s3-compat",
+		Bucket:    "b",
+		Endpoint:  srv.URL,
+		AccessKey: "ak",
+		SecretKey: "sk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lister, ok := ossfs.AsMultipartLister(store)
+	if !ok {
+		t.Fatal("s3 store must implement MultipartLister")
+	}
+
+	uploads, err := lister.ListMultipartUploads(ctx, "dir/")
+	if err != nil || len(uploads) != 1 || uploads[0].UploadID != "up-100" || uploads[0].Key != "dir/big.bin" {
+		t.Fatalf("unexpected ListMultipartUploads: %+v err=%v", uploads, err)
+	}
+	parts, err := lister.ListParts(ctx, "dir/big.bin", "up-100")
+	if err != nil || len(parts) != 2 || parts[0].Size != 5242880 || parts[1].PartNumber != 2 {
+		t.Fatalf("unexpected ListParts: %+v err=%v", parts, err)
+	}
+	if _, err := lister.ListParts(ctx, "dir/big.bin", "expired"); !errors.Is(err, ossfs.ErrNotFound) {
+		t.Fatalf("expected NoSuchUpload mapped to ErrNotFound, got %v", err)
+	}
+}

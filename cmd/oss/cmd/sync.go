@@ -13,6 +13,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 		dryRun          bool
 		deleteExtra     bool
 		force           bool
+		resume          bool
 		strategy        string
 		concurrency     int
 		partSize        int64
@@ -78,6 +79,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 				DryRun:      dryRun,
 				DeleteExtra: deleteExtra,
 				Force:       force,
+				Resume:      resume,
 				Filter: ossfs.Filter{
 					Include:         includes,
 					Exclude:         excludes,
@@ -119,6 +121,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 	syncCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Plan changes without transferring or deleting")
 	syncCmd.Flags().BoolVar(&deleteExtra, "delete", false, "Delete destination files/objects absent from source")
 	syncCmd.Flags().BoolVar(&force, "force", false, "Skip comparison and force transfer of all files")
+	syncCmd.Flags().BoolVar(&resume, "resume", false, "Resume interrupted downloads (.oss.part) and multipart uploads")
 	syncCmd.Flags().StringVar(&strategy, "strategy", "auto", "Comparison strategy (auto, etag, size-mtime)")
 	syncCmd.Flags().IntVar(&concurrency, "concurrency", 0, "Parallel worker count (default: profile or 4)")
 	syncCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")

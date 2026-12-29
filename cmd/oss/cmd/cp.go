@@ -12,6 +12,7 @@ func newCpCmd(opts *Options) *cobra.Command {
 	var (
 		force    bool
 		dryRun   bool
+		resume   bool
 		strategy string
 		partSize int64
 	)
@@ -47,6 +48,7 @@ func newCpCmd(opts *Options) *cobra.Command {
 				PartSize: partSize * 1024 * 1024,
 				DryRun:   dryRun,
 				Force:    force,
+				Resume:   resume,
 			}
 			if syncOpts.PartSize <= 0 && prof.PartSizeMB > 0 {
 				syncOpts.PartSize = prof.PartSizeMB * 1024 * 1024
@@ -77,6 +79,7 @@ func newCpCmd(opts *Options) *cobra.Command {
 
 	cpCmd.Flags().BoolVar(&force, "force", false, "Skip checksum comparison and force transfer")
 	cpCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show planned operation without modifying data")
+	cpCmd.Flags().BoolVar(&resume, "resume", false, "Resume interrupted downloads (.oss.part) and multipart uploads")
 	cpCmd.Flags().StringVar(&strategy, "strategy", "auto", "Comparison strategy (auto, etag, size-mtime)")
 	cpCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")
 	return cpCmd

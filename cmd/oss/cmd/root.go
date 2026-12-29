@@ -89,6 +89,7 @@ func NewRootCmd(opts *Options) *cobra.Command {
 		newCpCmd(opts),
 		newRmCmd(opts),
 		newSyncCmd(opts),
+		newMultipartCmd(opts),
 		newMigrateCmd(opts),
 		newTUICmd(opts),
 	)
