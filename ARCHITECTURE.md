@@ -1,6 +1,6 @@
 # 아키텍처
 
-- 마지막 점검: 2026-12-29
+- 마지막 점검: 2026-12-30
 
 ## 조감도
 
@@ -74,11 +74,11 @@ Cobra 기반 CLI 진입점과 서브커맨드(`auth`, `profile`, `ls`, `stat`, `
 
 ### `internal/app`
 
-Echo v5 HTTP 서버와 Wails 데스크톱 앱이 공유하는 프레임워크 비의존 애플리케이션 서비스 계층이다. 프로파일 요약(비밀값 제외), 객체 CRUD, 메타데이터 갱신(`UpdateObjectMetadata`), 미완료 멀티파트 조회·중단·일괄 정리(`ListMultipartUploads`, `AbortMultipartUpload`, `CleanMultipartUploads`), 스트리밍 다운로드, 비동기 마이그레이션 작업 허브, 실시간 이벤트 구독을 제공한다. 핵심 이름: `Service`, `ProfileSummary`, `MultipartCleanResult`, `MigrateRequest`, `JobInfo`, `JobEvent`, `NewService`.
+Echo v5 HTTP 서버와 Wails 데스크톱 앱이 공유하는 프레임워크 비의존 애플리케이션 서비스 계층이다. 프로파일 요약(비밀값 제외), 객체 CRUD 및 일괄 삭제(`DeleteObjects`), 메타데이터 갱신(`UpdateObjectMetadata`), 미완료 멀티파트 조회·중단·일괄 정리(`ListMultipartUploads`, `AbortMultipartUpload`, `CleanMultipartUploads`), 스트리밍 다운로드, 비동기 마이그레이션 작업 허브, 실시간 이벤트 구독을 제공한다. 핵심 이름: `Service`, `ProfileSummary`, `BatchDeleteResult`, `BatchDeleteError`, `MultipartCleanResult`, `MigrateRequest`, `JobInfo`, `JobEvent`, `NewService`.
 
 ### `internal/server`
 
-Echo v5(`github.com/labstack/echo/v5`) 기반 REST API(메타데이터 `PATCH`, 미완료 멀티파트 조회/중단/정리, 필터·`metadataMode` 마이그레이션 포함), 스트리밍 업로드/다운로드, SSE(`/api/events`), 상수 시간 Bearer 토큰 인증, CORS, 정적 SPA 서빙을 제공한다. 핵심 이름: `New`, `Config`.
+Echo v5(`github.com/labstack/echo/v5`) 기반 REST API(메타데이터 `PATCH`, 미완료 멀티파트 조회/중단/정리, 일괄 삭제, 인라인 미리보기 다운로드 `?inline=1`, 필터·`metadataMode` 마이그레이션 포함), 스트리밍 업로드/다운로드, SSE(`/api/events`), 상수 시간 Bearer 토큰 인증, CORS, 정적 SPA 서빙을 제공한다. 핵심 이름: `New`, `Config`.
 
 ### `cmd/oss-server`
 
@@ -86,7 +86,7 @@ Echo v5 API 서버 진입점이다. 기본 `127.0.0.1:8080` 바인딩과 자동 
 
 ### `web`
 
-Vite + React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui 스타일 컴포넌트로 작성한 공용 프론트엔드다. `OssApiClient` 어댑터(`HttpApiClient` / `WailsApiClient`)로 웹과 데스크톱이 동일 UI를 재사용한다. 핵심 이름: `App`, `OssApiClient`, `createApiClient`.
+Vite + React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui 스타일 컴포넌트로 작성한 공용 프론트엔드다. 다크/라이트 CSS 변수 테마, 접기 가능한 워크스페이스 사이드바(`Sidebar`, `TopBar`, `TokenModal`), 대시보드(`OverviewPage`), 풀폭 탐색기(`ExplorerPage`, `BreadcrumbBar`, `BulkActionBar`), 우측 인스펙터 시트(`InspectorSheet`, `PreviewPane`, `MetadataEditor`), 전송·마이그레이션 작업 센터(`ActivityDrawer`, `MigrateModal`, `MultipartsModal`)로 구성되며 `OssApiClient`(`HttpApiClient` / `WailsApiClient`) 어댑터로 웹과 데스크톱이 동일 UI를 재사용한다. 핵심 이름: `App`, `OssApiClient`, `UnauthorizedError`, `createApiClient`, `useTheme`, `useTransfers`.
 
 ### `desktop`
 

@@ -3,20 +3,25 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-45",
   {
     variants: {
       variant: {
-        default: "bg-sky-600 text-white hover:bg-sky-500",
-        secondary: "bg-slate-800 text-slate-100 hover:bg-slate-700",
-        outline: "border border-slate-700 bg-transparent text-slate-200 hover:bg-slate-800",
-        destructive: "bg-rose-600 text-white hover:bg-rose-500",
-        ghost: "hover:bg-slate-800 text-slate-200",
+        default: "bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90",
+        secondary:
+          "border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--fg)] hover:bg-[var(--surface-hover)]",
+        outline:
+          "border border-[var(--border)] bg-transparent text-[var(--fg)] hover:bg-[var(--surface-hover)]",
+        destructive:
+          "bg-[var(--danger)] text-white hover:opacity-90",
+        ghost: "bg-transparent text-[var(--fg-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]",
       },
       size: {
-        default: "h-9 px-4 py-2",
-        sm: "h-8 rounded-md px-3 text-xs",
+        default: "h-8 px-3",
+        sm: "h-7 px-2.5 text-[11px]",
+        lg: "h-9 px-4 text-sm",
         icon: "h-8 w-8",
+        "icon-sm": "h-7 w-7",
       },
     },
     defaultVariants: {
@@ -31,9 +36,10 @@ export interface ButtonProps
     VariantProps<typeof buttonVariants> {}
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, ...props }, ref) => (
+  ({ className, variant, size, type = "button", ...props }, ref) => (
     <button
       ref={ref}
+      type={type}
       className={cn(buttonVariants({ variant, size }), className)}
       {...props}
     />

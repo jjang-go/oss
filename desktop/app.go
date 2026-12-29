@@ -74,6 +74,11 @@ func (a *App) DeleteObject(profile, key string) error {
 	return a.svc.DeleteObject(a.ctx, profile, key)
 }
 
+// DeleteObjects는 지정한 여러 객체를 일괄 삭제한다.
+func (a *App) DeleteObjects(profile string, keys []string) (app.BatchDeleteResult, error) {
+	return a.svc.DeleteObjects(a.ctx, profile, keys)
+}
+
 // CopyObject는 동일 프로파일 내에서 서버사이드 복사를 수행한다.
 func (a *App) CopyObject(profile, srcKey, dstKey string) (ossfs.ObjectInfo, error) {
 	return a.svc.CopyObject(a.ctx, profile, srcKey, dstKey)

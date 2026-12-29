@@ -258,6 +258,64 @@ func (s *Service) DeleteObject(ctx context.Context, profile, key string) error {
 	return store.Delete(ctx, key)
 }
 
+// BatchDeleteError는 일괄 삭제 중 개별 키에서 발생한 오류다.
+type BatchDeleteError struct {
+	Key   string `json:"key"`
+	Error string `json:"error"`
+}
+
+// BatchDeleteResult는 일괄 삭제 처리 요약이다.
+type BatchDeleteResult struct {
+	Deleted int                `json:"deleted"`
+	Failed  int                `json:"failed"`
+	Errors  []BatchDeleteError `json:"errors,omitempty"`
+}
+
+// DeleteObjects는 여러 객체를 일괄 삭제한다. BatchDeleter 지원 시 우선 사용하고 미지원 시 순차 삭제한다.
+func (s *Service) DeleteObjects(ctx context.Context, profile string, keys []string) (BatchDeleteResult, error) {
+	if len(keys) == 0 {
+		return BatchDeleteResult{}, nil
+	}
+	store, _, err := s.openProfile(ctx, profile)
+	if err != nil {
+		return BatchDeleteResult{}, err
+	}
+	defer store.Close()
+
+	var res BatchDeleteResult
+	if bd, ok := ossfs.AsBatchDeleter(store); ok {
+		errs, err := bd.DeleteBatch(ctx, keys)
+		if err != nil {
+			return BatchDeleteResult{}, err
+		}
+		res.Failed = len(errs)
+		res.Deleted = len(keys) - len(errs)
+		if res.Deleted < 0 {
+			res.Deleted = 0
+		}
+		for _, de := range errs {
+			res.Errors = append(res.Errors, BatchDeleteError{
+				Key:   de.Key,
+				Error: de.Err.Error(),
+			})
+		}
+		return res, nil
+	}
+
+	for _, key := range keys {
+		if err := store.Delete(ctx, key); err != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, BatchDeleteError{
+				Key:   key,
+				Error: err.Error(),
+			})
+			continue
+		}
+		res.Deleted++
+	}
+	return res, nil
+}
+
 // CopyObject는 동일 프로파일 내에서 서버사이드 복사를 수행한다.
 func (s *Service) CopyObject(ctx context.Context, profile, srcKey, dstKey string) (ossfs.ObjectInfo, error) {
 	store, _, err := s.openProfile(ctx, profile)

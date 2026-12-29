@@ -1,92 +1,106 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  ArrowRightLeft,
-  Download,
-  Folder,
-  Globe,
-  HardDrive,
-  Layers,
-  RefreshCw,
-  Trash2,
-  Upload,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createApiClient,
+  UnauthorizedError,
   type JobInfo,
   type ListPage,
-  type MultipartUploadInfo,
+  type MetadataUpdateOptions,
+  type MigrateRequest,
   type ObjectInfo,
   type ProfileSummary,
 } from "@/api/client";
-import { Badge } from "@/components/ui/badge";
+import { Sidebar, type ViewName } from "@/components/layout/Sidebar";
+import { TokenModal } from "@/components/layout/TokenModal";
+import { TopBar } from "@/components/layout/TopBar";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { ToastStack, type ToastItem } from "@/components/ui/toast";
+import { ActivityContent, ActivityDrawer } from "@/features/activity/ActivityDrawer";
+import { MigrateModal } from "@/features/activity/MigrateModal";
+import { MultipartsModal } from "@/features/activity/MultipartsModal";
+import { ExplorerPage } from "@/features/explorer/ExplorerPage";
+import { InspectorSheet } from "@/features/explorer/InspectorSheet";
+import { OverviewPage } from "@/features/overview/OverviewPage";
+import { useTheme } from "@/hooks/useTheme";
+import { useTransfers } from "@/hooks/useTransfers";
 import { supportedLanguages, t } from "@/lib/i18n";
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let val = bytes / 1024;
-  let i = 0;
-  while (val >= 1024 && i < units.length - 1) {
-    val /= 1024;
-    i++;
-  }
-  return `${val.toFixed(1)} ${units[i]}`;
-}
-
 export function App() {
+  const { theme, toggleTheme } = useTheme();
+  const { uploads, activeUploadCount, enqueueUploads, clearCompleted } = useTransfers();
+
   const [lang, setLang] = useState<string>("en");
   const [token, setToken] = useState<string>(() => localStorage.getItem("oss_api_token") ?? "");
-  const [activeToken, setActiveToken] = useState<string>(() => localStorage.getItem("oss_api_token") ?? "");
-  const client = useMemo(() => createApiClient(activeToken), [activeToken]);
+  const [connected, setConnected] = useState<boolean>(true);
+  const [showTokenModal, setShowTokenModal] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [activeView, setActiveView] = useState<ViewName>("overview");
+
+  const client = useMemo(() => createApiClient(token), [token]);
 
   const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
   const [selectedProfile, setSelectedProfile] = useState<string>("");
   const [prefix, setPrefix] = useState<string>("");
   const [page, setPage] = useState<ListPage>({ objects: [], prefixes: [], isTruncated: false });
   const [selectedObj, setSelectedObj] = useState<ObjectInfo | null>(null);
-  const [filter, setFilter] = useState<string>("");
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [error, setError] = useState<string>("");
+
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [showBulkDelete, setShowBulkDelete] = useState<boolean>(false);
+  const [showBulkCopy, setShowBulkCopy] = useState<boolean>(false);
+  const [bulkCopyPrefix, setBulkCopyPrefix] = useState<string>("");
   const [showMigrate, setShowMigrate] = useState<boolean>(false);
-  const [migDst, setMigDst] = useState<string>("");
-  const [migStrategy, setMigStrategy] = useState<string>("auto");
-  const [migMetaMode, setMigMetaMode] = useState<"best-effort" | "strict" | "skip">("best-effort");
-  const [migIncludePrefixes, setMigIncludePrefixes] = useState<string>("");
-  const [migIncludeSuffixes, setMigIncludeSuffixes] = useState<string>("");
-  const [migIncludeGlobs, setMigIncludeGlobs] = useState<string>("");
-  const [migDryRun, setMigDryRun] = useState<boolean>(true);
-  const [metaContentType, setMetaContentType] = useState<string>("");
-  const [metaCacheControl, setMetaCacheControl] = useState<string>("");
-  const [metaEncoding, setMetaEncoding] = useState<string>("");
-  const [metaLanguage, setMetaLanguage] = useState<string>("");
-  const [metaUserText, setMetaUserText] = useState<string>("");
-  const [metaNotice, setMetaNotice] = useState<string>("");
+  const [migrateSrcProfile, setMigrateSrcProfile] = useState<string>("");
+  const [migrateSrcPrefix, setMigrateSrcPrefix] = useState<string>("");
   const [showMultiparts, setShowMultiparts] = useState<boolean>(false);
-  const [multiparts, setMultiparts] = useState<MultipartUploadInfo[]>([]);
-  const [multipartNotice, setMultipartNotice] = useState<string>("");
-  const [dragging, setDragging] = useState<boolean>(false);
+  const [multipartsProfile, setMultipartsProfile] = useState<string>("");
+  const [showActivityDrawer, setShowActivityDrawer] = useState<boolean>(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadProfiles = useCallback(async () => {
+  const notify = useCallback((message: string, variant: ToastItem["variant"] = "info") => {
+    const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, message, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3500);
+  }, []);
+
+  const handleApiError = useCallback(
+    (err: unknown) => {
+      if (err instanceof UnauthorizedError && client.mode === "web") {
+        setConnected(false);
+        setShowTokenModal(true);
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      notify(msg, "error");
+    },
+    [client.mode, notify],
+  );
+
+  const loadProfilesAndJobs = useCallback(async () => {
     try {
       setError("");
       const list = await client.listProfiles();
+      setConnected(true);
       setProfiles(list);
-      if (list.length > 0 && !selectedProfile) {
-        const def = list.find((p) => p.isDefault) ?? list[0];
-        setSelectedProfile(def.name);
-        setMigDst(list[list.length - 1].name);
+      if (list.length > 0) {
+        setSelectedProfile((prev) => {
+          if (prev && list.some((p) => p.name === prev)) return prev;
+          return (list.find((p) => p.isDefault) ?? list[0]).name;
+        });
       }
       setJobs(await client.listJobs());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      handleApiError(err);
     }
-  }, [client, selectedProfile]);
+  }, [client, handleApiError]);
 
   const loadObjects = useCallback(async () => {
     if (!selectedProfile) return;
@@ -94,18 +108,21 @@ export function App() {
       setError("");
       const res = await client.listObjects(selectedProfile, prefix);
       setPage(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setSelectedKeys(new Set());
+    } catch (err) {
+      handleApiError(err);
     }
-  }, [client, selectedProfile, prefix]);
+  }, [client, selectedProfile, prefix, handleApiError]);
 
   useEffect(() => {
-    void loadProfiles();
-  }, [loadProfiles]);
+    void loadProfilesAndJobs();
+  }, [loadProfilesAndJobs]);
 
   useEffect(() => {
-    void loadObjects();
-  }, [loadObjects]);
+    if (activeView === "explorer" && selectedProfile) {
+      void loadObjects();
+    }
+  }, [activeView, selectedProfile, prefix, loadObjects]);
 
   useEffect(() => {
     const unsub = client.subscribeEvents((ev) => {
@@ -122,23 +139,55 @@ export function App() {
     return unsub;
   }, [client]);
 
+  const currentProfile = profiles.find((p) => p.name === selectedProfile);
+  const activeJobsCount = jobs.filter((j) => j.status === "running").length + activeUploadCount;
+
   const toggleLanguage = () => {
     const idx = supportedLanguages.indexOf(lang);
     setLang(supportedLanguages[(idx + 1) % supportedLanguages.length]);
   };
 
-  const handleUploadFiles = async (files: FileList | null) => {
-    if (!files || !selectedProfile || !client.uploadFile) return;
+  const handleBrowseProfile = (name: string) => {
+    setSelectedProfile(name);
+    setPrefix("");
+    setSelectedObj(null);
+    setSelectedKeys(new Set());
+    setActiveView("explorer");
+  };
+
+  const handleSelectObject = async (obj: ObjectInfo) => {
+    setSelectedObj(obj);
+    setShowActivityDrawer(false);
+    if (!selectedProfile) return;
     try {
-      setError("");
-      for (const file of Array.from(files)) {
-        const key = `${prefix}${file.name}`;
-        await client.uploadFile(selectedProfile, key, file);
-      }
-      await loadObjects();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const full = await client.statObject(selectedProfile, obj.key);
+      setSelectedObj(full);
+    } catch {
+      // 목록 데이터로 기본 정보를 유지한다.
     }
+  };
+
+  const handleSaveMetadata = async (opts: MetadataUpdateOptions) => {
+    if (!selectedProfile || !selectedObj) return;
+    try {
+      const updated = await client.updateMetadata(selectedProfile, selectedObj.key, opts);
+      setSelectedObj(updated);
+      notify(t(lang, "meta.saved"), "success");
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleUploadFiles = (files: FileList | null) => {
+    if (!files || !selectedProfile || !client.uploadFile) return;
+    void enqueueUploads(client, selectedProfile, prefix, files, {
+      onDone: (count) => {
+        notify(t(lang, "upload.done", { count }), "success");
+        void loadObjects();
+      },
+      onError: handleApiError,
+    });
+    setShowActivityDrawer(true);
   };
 
   const handleConfirmDelete = async () => {
@@ -148,666 +197,338 @@ export function App() {
       if (selectedObj?.key === deleteTarget) setSelectedObj(null);
       setDeleteTarget(null);
       await loadObjects();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      handleApiError(err);
     }
   };
 
-  const syncMetaForm = (info: ObjectInfo | null) => {
-    setMetaContentType(info?.contentType ?? "");
-    setMetaCacheControl(info?.cacheControl ?? "");
-    setMetaEncoding(info?.contentEncoding ?? "");
-    setMetaLanguage(info?.contentLanguage ?? "");
-    const entries = Object.entries(info?.metadata ?? {})
-      .filter(([k]) => k !== "oss-sha256" && !k.startsWith("oss-internal-"))
-      .sort(([a], [b]) => a.localeCompare(b));
-    setMetaUserText(entries.map(([k, v]) => `${k}=${v}`).join("\n"));
-    setMetaNotice("");
-  };
-
-  const handleSelectObject = async (obj: ObjectInfo) => {
-    setSelectedObj(obj);
-    syncMetaForm(obj);
-    if (!selectedProfile) return;
+  const handleBulkDelete = async () => {
+    if (!selectedProfile || selectedKeys.size === 0) return;
+    const keys = Array.from(selectedKeys);
     try {
-      const full = await client.statObject(selectedProfile, obj.key);
-      setSelectedObj(full);
-      syncMetaForm(full);
-    } catch {
-      // 목록 응답으로 기본 정보를 유지한다.
-    }
-  };
-
-  const handleSaveMetadata = async () => {
-    if (!selectedProfile || !selectedObj) return;
-    try {
-      setError("");
-      setMetaNotice("");
-      const metadata: Record<string, string> = {};
-      for (const rawLine of metaUserText.split("\n")) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        const eq = line.indexOf("=");
-        if (eq <= 0) continue;
-        const k = line.slice(0, eq).trim();
-        const v = line.slice(eq + 1);
-        if (k) metadata[k] = v;
+      const res = await client.deleteObjects(selectedProfile, keys);
+      if (selectedObj && selectedKeys.has(selectedObj.key)) {
+        setSelectedObj(null);
       }
-      const updated = await client.updateMetadata(selectedProfile, selectedObj.key, {
-        system: {
-          contentType: metaContentType.trim(),
-          cacheControl: metaCacheControl.trim(),
-          contentEncoding: metaEncoding.trim(),
-          contentLanguage: metaLanguage.trim(),
-        },
-        metadata,
-        replaceMetadata: true,
-      });
-      setSelectedObj(updated);
-      syncMetaForm(updated);
-      setMetaNotice(t(lang, "meta.saved"));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setShowBulkDelete(false);
+      notify(t(lang, "bulk.delete_done", { count: res.deleted }), res.failed > 0 ? "error" : "success");
+      await loadObjects();
+    } catch (err) {
+      handleApiError(err);
     }
   };
 
-  const loadMultiparts = async () => {
-    if (!selectedProfile) return;
+  const handleBulkCopy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProfile || selectedKeys.size === 0) return;
+    const dstBase = bulkCopyPrefix.trim().replace(/^\/+/, "");
+    const targetPrefix = dstBase && !dstBase.endsWith("/") ? `${dstBase}/` : dstBase;
     try {
-      setError("");
-      setMultipartNotice("");
-      const items = await client.listMultiparts(selectedProfile, prefix);
-      setMultiparts(items);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      let copied = 0;
+      for (const srcKey of Array.from(selectedKeys)) {
+        const filename = srcKey.split("/").pop() ?? srcKey;
+        await client.copyObject(selectedProfile, srcKey, `${targetPrefix}${filename}`);
+        copied++;
+      }
+      setShowBulkCopy(false);
+      notify(t(lang, "bulk.copy_done", { count: copied }), "success");
+      await loadObjects();
+    } catch (err) {
+      handleApiError(err);
     }
   };
 
-  const handleAbortMultipart = async (key: string, uploadId: string) => {
-    if (!selectedProfile) return;
+  const handleStartMigration = async (req: MigrateRequest) => {
     try {
-      setError("");
-      await client.abortMultipart(selectedProfile, key, uploadId);
-      await loadMultiparts();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const job = await client.startMigration(req);
+      notify(t(lang, "migrate.started", { strategy: job.strategy || req.strategy }), "success");
+      setShowActivityDrawer(true);
+    } catch (err) {
+      handleApiError(err);
     }
   };
 
-  const handleCleanMultiparts = async () => {
-    if (!selectedProfile) return;
+  const handleCopyPath = async () => {
+    if (!currentProfile) return;
     try {
-      setError("");
-      const res = await client.cleanMultiparts(selectedProfile, prefix, 0);
-      setMultipartNotice(t(lang, "multiparts.cleaned", { count: String(res.aborted) }));
-      await loadMultiparts();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      await navigator.clipboard.writeText(`${currentProfile.bucket}/${prefix}`);
+      notify(t(lang, "toolbar.path_copied"), "info");
+    } catch {
+      // 클립보드 권한 미허용 시 무시한다.
     }
   };
 
-  const splitCSV = (raw: string): string[] | undefined => {
-    const items = raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return items.length > 0 ? items : undefined;
+  const toggleSelectKey = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   };
 
-  const handleStartMigration = async () => {
-    if (!selectedProfile || !migDst) return;
-    try {
-      setError("");
-      await client.startMigration({
-        srcProfile: selectedProfile,
-        srcPrefix: prefix,
-        dstProfile: migDst,
-        dstPrefix: prefix,
-        strategy: migStrategy,
-        metadataMode: migMetaMode,
-        dryRun: migDryRun,
-        force: false,
-        concurrency: 4,
-        partSizeMB: 8,
-        includePrefixes: splitCSV(migIncludePrefixes),
-        includeSuffixes: splitCSV(migIncludeSuffixes),
-        include: splitCSV(migIncludeGlobs),
-      });
-      setShowMigrate(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+  const toggleSelectAll = (keys: string[]) => {
+    setSelectedKeys((prev) => {
+      const allSelected = keys.length > 0 && keys.every((k) => prev.has(k));
+      return allSelected ? new Set() : new Set(keys);
+    });
   };
 
-  const goUp = () => {
-    const trimmed = prefix.replace(/\/$/, "");
-    const idx = trimmed.lastIndexOf("/");
-    setPrefix(idx >= 0 ? trimmed.slice(0, idx + 1) : "");
+  const saveToken = (next: string) => {
+    localStorage.setItem("oss_api_token", next);
+    setToken(next);
+    setShowTokenModal(false);
   };
-
-  const q = filter.trim().toLowerCase();
-  const visiblePrefixes = (page.prefixes ?? []).filter((p) => !q || p.toLowerCase().includes(q));
-  const visibleObjects = (page.objects ?? []).filter((o) => !q || o.key.toLowerCase().includes(q));
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/80 px-6 py-3">
-        <div className="flex items-center gap-3">
-          <HardDrive className="h-5 w-5 text-sky-400" />
-          <h1 className="text-base font-semibold">{t(lang, "app.title")}</h1>
-          <Badge>{t(lang, client.mode === "desktop" ? "app.mode.desktop" : "app.mode.web")}</Badge>
-        </div>
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+      {/* 숨김 파일 입력 */}
+      {client.uploadFile && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            handleUploadFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+      )}
 
-        <div className="flex items-center gap-2">
-          {client.mode === "web" && (
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                localStorage.setItem("oss_api_token", token);
-                setActiveToken(token);
-              }}
-            >
-              <Input
-                className="h-8 w-44"
-                type="password"
-                placeholder={t(lang, "auth.token_placeholder")}
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
+      {/* 좌측 사이드바 */}
+      <Sidebar
+        lang={lang}
+        mode={client.mode}
+        theme={theme}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        activeView={activeView}
+        onSelectView={setActiveView}
+        profiles={profiles}
+        selectedProfile={selectedProfile}
+        onSelectProfile={handleBrowseProfile}
+        activeJobsCount={activeJobsCount}
+        connected={connected}
+        onOpenTokenModal={() => setShowTokenModal(true)}
+        onToggleLang={toggleLanguage}
+        onToggleTheme={toggleTheme}
+      />
+
+      {/* 메인 워크스페이스 */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <TopBar
+          lang={lang}
+          activeView={activeView}
+          profile={currentProfile}
+          prefix={prefix}
+          onNavigatePrefix={(p) => {
+            setPrefix(p);
+            setSelectedObj(null);
+          }}
+          onCopyPath={() => void handleCopyPath()}
+          canUpload={Boolean(client.uploadFile)}
+          onTriggerUpload={() => fileInputRef.current?.click()}
+          onOpenMigrate={() => {
+            setMigrateSrcProfile(selectedProfile);
+            setMigrateSrcPrefix(prefix);
+            setShowMigrate(true);
+          }}
+          onOpenMultiparts={() => {
+            setMultipartsProfile(selectedProfile);
+            setShowMultiparts(true);
+          }}
+          onToggleActivity={() => {
+            setSelectedObj(null);
+            setShowActivityDrawer((v) => !v);
+          }}
+          activeJobsCount={activeJobsCount}
+        />
+
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <main className="flex min-w-0 flex-1 flex-col overflow-auto">
+            {activeView === "overview" && (
+              <OverviewPage
+                lang={lang}
+                profiles={profiles}
+                jobs={jobs}
+                onBrowseProfile={handleBrowseProfile}
+                onMigrateFromProfile={(name) => {
+                  setMigrateSrcProfile(name);
+                  setMigrateSrcPrefix("");
+                  setShowMigrate(true);
+                }}
+                onMultipartsForProfile={(name) => {
+                  setMultipartsProfile(name);
+                  setShowMultiparts(true);
+                }}
+                onOpenActivity={() => setActiveView("activity")}
               />
-              <Button size="sm" variant="secondary" type="submit">
-                {t(lang, "auth.connect")}
-              </Button>
-            </form>
+            )}
+
+            {activeView === "explorer" && (
+              <ExplorerPage
+                lang={lang}
+                client={client}
+                profile={selectedProfile}
+                prefix={prefix}
+                page={page}
+                selectedObjKey={selectedObj?.key ?? null}
+                selectedKeys={selectedKeys}
+                onToggleSelectKey={toggleSelectKey}
+                onToggleSelectAll={toggleSelectAll}
+                onClearSelection={() => setSelectedKeys(new Set())}
+                onOpenBulkCopy={() => {
+                  setBulkCopyPrefix(prefix);
+                  setShowBulkCopy(true);
+                }}
+                onOpenBulkDelete={() => setShowBulkDelete(true)}
+                onOpenPrefix={(p) => {
+                  setPrefix(p);
+                  setSelectedObj(null);
+                }}
+                onSelectObject={(o) => void handleSelectObject(o)}
+                onDeleteObject={(k) => setDeleteTarget(k)}
+                onRefresh={() => void loadObjects()}
+                onDropFiles={(files) => handleUploadFiles(files)}
+                error={error}
+              />
+            )}
+
+            {activeView === "activity" && (
+              <div className="mx-auto flex h-full w-full max-w-4xl flex-col overflow-hidden">
+                <ActivityContent
+                  lang={lang}
+                  uploads={uploads}
+                  jobs={jobs}
+                  onClearUploads={clearCompleted}
+                />
+              </div>
+            )}
+          </main>
+
+          {/* 우측 슬라이드 인스펙터 시트 */}
+          {activeView === "explorer" && selectedObj && (
+            <InspectorSheet
+              lang={lang}
+              client={client}
+              profile={selectedProfile}
+              object={selectedObj}
+              onClose={() => setSelectedObj(null)}
+              onSaveMetadata={handleSaveMetadata}
+              onDelete={(k) => setDeleteTarget(k)}
+            />
           )}
-          <Button size="sm" variant="outline" onClick={toggleLanguage}>
-            <Globe className="h-4 w-4" />
-            {lang.toUpperCase()}
+
+          {/* 우측 슬라이드 작업 센터 드로어 */}
+          {showActivityDrawer && (
+            <ActivityDrawer
+              open={showActivityDrawer}
+              onClose={() => setShowActivityDrawer(false)}
+              lang={lang}
+              uploads={uploads}
+              jobs={jobs}
+              onClearUploads={clearCompleted}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* 모달 */}
+      <TokenModal
+        open={showTokenModal}
+        lang={lang}
+        currentToken={token}
+        onClose={() => setShowTokenModal(false)}
+        onSave={saveToken}
+      />
+
+      <MigrateModal
+        open={showMigrate}
+        lang={lang}
+        profiles={profiles}
+        srcProfile={migrateSrcProfile || selectedProfile}
+        srcPrefix={migrateSrcPrefix}
+        onClose={() => setShowMigrate(false)}
+        onSubmit={handleStartMigration}
+      />
+
+      <MultipartsModal
+        open={showMultiparts}
+        lang={lang}
+        client={client}
+        profile={multipartsProfile || selectedProfile}
+        prefix={prefix}
+        onClose={() => setShowMultiparts(false)}
+        onNotify={notify}
+      />
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={t(lang, "delete.title")}
+        description={deleteTarget ? t(lang, "delete.confirm", { key: deleteTarget }) : undefined}
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+            {t(lang, "common.cancel")}
+          </Button>
+          <Button variant="destructive" onClick={() => void handleConfirmDelete()}>
+            {t(lang, "common.confirm")}
           </Button>
         </div>
-      </header>
+      </Dialog>
 
-      <main className="mx-auto grid max-w-7xl grid-cols-1 gap-4 p-6 lg:grid-cols-12">
-        {/* 좌측 프로파일 목록 */}
-        <Card className="lg:col-span-3">
-          <CardHeader>
-            <CardTitle>{t(lang, "profiles.title")}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {profiles.length === 0 ? (
-              <p className="text-xs text-slate-400">{t(lang, "profiles.empty")}</p>
-            ) : (
-              profiles.map((p) => (
-                <button
-                  key={p.name}
-                  className={`w-full rounded-md border px-3 py-2 text-left text-sm transition ${
-                    p.name === selectedProfile
-                      ? "border-sky-500 bg-sky-500/10 text-sky-200"
-                      : "border-slate-800 bg-slate-950/50 hover:bg-slate-800/70"
-                  }`}
-                  onClick={() => {
-                    setSelectedProfile(p.name);
-                    setPrefix("");
-                    setSelectedObj(null);
-                  }}
-                >
-                  <div className="flex items-center justify-between font-medium">
-                    <span>{p.name}</span>
-                    <Badge variant="secondary">{p.driver}</Badge>
-                  </div>
-                  <div className="mt-1 truncate text-xs text-slate-400">{p.bucket}</div>
-                </button>
-              ))
-            )}
-          </CardContent>
-        </Card>
+      <Dialog
+        open={showBulkDelete}
+        onClose={() => setShowBulkDelete(false)}
+        title={t(lang, "bulk.delete_title")}
+        description={t(lang, "bulk.delete_desc", { count: selectedKeys.size })}
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={() => setShowBulkDelete(false)}>
+            {t(lang, "common.cancel")}
+          </Button>
+          <Button variant="destructive" onClick={() => void handleBulkDelete()}>
+            {t(lang, "common.confirm")}
+          </Button>
+        </div>
+      </Dialog>
 
-        {/* 중앙 탐색기 */}
-        <Card
-          className={`lg:col-span-6 ${dragging ? "ring-2 ring-sky-400" : ""}`}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            void handleUploadFiles(e.dataTransfer.files);
-          }}
-        >
-          <CardHeader className="gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm text-slate-300">
-                <Button size="icon" variant="ghost" disabled={!prefix} onClick={goUp}>
-                  <ArrowLeft className="h-4 w-4" />
-                </Button>
-                <span className="font-mono text-xs">/{prefix}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {client.uploadFile && (
-                  <>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      className="hidden"
-                      onChange={(e) => void handleUploadFiles(e.target.files)}
-                    />
-                    <Button size="sm" onClick={() => fileInputRef.current?.click()}>
-                      <Upload className="h-3.5 w-3.5" />
-                      {t(lang, "toolbar.upload")}
-                    </Button>
-                  </>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setShowMultiparts(true);
-                    void loadMultiparts();
-                  }}
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  {t(lang, "toolbar.multiparts")}
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => setShowMigrate(true)}>
-                  <ArrowRightLeft className="h-3.5 w-3.5" />
-                  {t(lang, "toolbar.migrate")}
-                </Button>
-                <Button size="icon" variant="outline" onClick={() => void loadObjects()}>
-                  <RefreshCw className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
+      <Dialog
+        open={showBulkCopy}
+        onClose={() => setShowBulkCopy(false)}
+        title={t(lang, "bulk.copy_title")}
+        description={t(lang, "bulk.copy_desc", {
+          count: selectedKeys.size,
+          profile: selectedProfile,
+        })}
+      >
+        <form className="space-y-4" onSubmit={(e) => void handleBulkCopy(e)}>
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-[var(--fg-muted)]">
+              {t(lang, "bulk.copy_prefix_label")}
+            </span>
             <Input
-              placeholder={t(lang, "toolbar.filter")}
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
+              className="font-mono"
+              placeholder="archive/2026/"
+              value={bulkCopyPrefix}
+              onChange={(e) => setBulkCopyPrefix(e.target.value)}
             />
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {error && (
-              <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                {error}
-              </div>
-            )}
-            <div className="overflow-x-auto rounded-md border border-slate-800">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-800 bg-slate-900 text-slate-400">
-                  <tr>
-                    <th className="px-3 py-2">{t(lang, "table.name")}</th>
-                    <th className="px-3 py-2">{t(lang, "table.size")}</th>
-                    <th className="px-3 py-2 text-right">{t(lang, "table.actions")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {visiblePrefixes.map((p) => (
-                    <tr
-                      key={p}
-                      className="cursor-pointer hover:bg-slate-800/60"
-                      onClick={() => setPrefix(p)}
-                    >
-                      <td className="flex items-center gap-2 px-3 py-2 font-medium text-sky-300">
-                        <Folder className="h-3.5 w-3.5" />
-                        {p.slice(prefix.length)}
-                      </td>
-                      <td className="px-3 py-2 text-slate-500">-</td>
-                      <td className="px-3 py-2" />
-                    </tr>
-                  ))}
-                  {visibleObjects.map((o) => (
-                    <tr
-                      key={o.key}
-                      className={`cursor-pointer hover:bg-slate-800/60 ${
-                        selectedObj?.key === o.key ? "bg-sky-500/10" : ""
-                      }`}
-                      onClick={() => void handleSelectObject(o)}
-                    >
-                      <td className="px-3 py-2 font-mono">{o.key.slice(prefix.length)}</td>
-                      <td className="px-3 py-2 text-slate-400">{formatBytes(o.size)}</td>
-                      <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {client.downloadUrl && (
-                            <a
-                              href={client.downloadUrl(selectedProfile, o.key)}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-slate-700"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                            </a>
-                          )}
-                          <button
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-rose-400 hover:bg-rose-500/20"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDeleteTarget(o.key);
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {visiblePrefixes.length === 0 && visibleObjects.length === 0 && (
-                    <tr>
-                      <td colSpan={3} className="px-3 py-8 text-center text-slate-500">
-                        {t(lang, "table.empty")}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-            {client.uploadFile && (
-              <p className="text-center text-[11px] text-slate-500">{t(lang, "table.drop_hint")}</p>
-            )}
-          </CardContent>
-        </Card>
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setShowBulkCopy(false)}>
+              {t(lang, "common.cancel")}
+            </Button>
+            <Button type="submit">{t(lang, "bulk.copy_confirm")}</Button>
+          </div>
+        </form>
+      </Dialog>
 
-        {/* 우측 상세 패널 & 작업 현황 */}
-        <div className="space-y-4 lg:col-span-3">
-          <Card>
-            <CardHeader>
-              <CardTitle>{t(lang, "detail.title")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              {!selectedObj ? (
-                <p className="text-slate-500">{t(lang, "detail.empty")}</p>
-              ) : (
-                <div className="space-y-3">
-                  <dl className="space-y-1.5 font-mono">
-                    <div>
-                      <dt className="text-slate-500">Key</dt>
-                      <dd className="break-all text-slate-200">{selectedObj.key}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-slate-500">Size</dt>
-                      <dd>{formatBytes(selectedObj.size)}</dd>
-                    </div>
-                    {selectedObj.etag && (
-                      <div>
-                        <dt className="text-slate-500">ETag</dt>
-                        <dd className="break-all">{selectedObj.etag}</dd>
-                      </div>
-                    )}
-                    {selectedObj.checksums?.sha256 && (
-                      <div>
-                        <dt className="text-slate-500">SHA-256</dt>
-                        <dd className="break-all">{selectedObj.checksums.sha256}</dd>
-                      </div>
-                    )}
-                  </dl>
-
-                  {/* 1계층: 시스템 메타데이터 */}
-                  <div className="space-y-1.5 border-t border-slate-800 pt-2">
-                    <p className="font-semibold text-slate-300">{t(lang, "meta.system")}</p>
-                    <Input
-                      className="h-7 text-xs"
-                      placeholder={t(lang, "meta.content_type")}
-                      value={metaContentType}
-                      onChange={(e) => setMetaContentType(e.target.value)}
-                    />
-                    <Input
-                      className="h-7 text-xs"
-                      placeholder={t(lang, "meta.cache_control")}
-                      value={metaCacheControl}
-                      onChange={(e) => setMetaCacheControl(e.target.value)}
-                    />
-                    <Input
-                      className="h-7 text-xs"
-                      placeholder={t(lang, "meta.content_encoding")}
-                      value={metaEncoding}
-                      onChange={(e) => setMetaEncoding(e.target.value)}
-                    />
-                    <Input
-                      className="h-7 text-xs"
-                      placeholder={t(lang, "meta.content_language")}
-                      value={metaLanguage}
-                      onChange={(e) => setMetaLanguage(e.target.value)}
-                    />
-                  </div>
-
-                  {/* 2계층: 읽기 전용 운영 메타데이터 */}
-                  {(selectedObj.storageClass || selectedObj.versionId || selectedObj.encryption) && (
-                    <div className="space-y-1 border-t border-slate-800 pt-2 font-mono">
-                      <p className="font-sans font-semibold text-slate-300">{t(lang, "meta.operational")}</p>
-                      {selectedObj.storageClass && <div>class: {selectedObj.storageClass}</div>}
-                      {selectedObj.versionId && <div className="break-all">version: {selectedObj.versionId}</div>}
-                      {selectedObj.encryption && <div>encryption: {selectedObj.encryption}</div>}
-                    </div>
-                  )}
-
-                  {/* 3계층: 사용자 지정 메타데이터 */}
-                  <div className="space-y-1.5 border-t border-slate-800 pt-2">
-                    <p className="font-semibold text-slate-300">{t(lang, "meta.user")}</p>
-                    <textarea
-                      className="min-h-16 w-full rounded-md border border-slate-700 bg-slate-950 p-2 font-mono text-[11px] text-slate-200"
-                      placeholder={t(lang, "meta.user_placeholder")}
-                      value={metaUserText}
-                      onChange={(e) => setMetaUserText(e.target.value)}
-                    />
-                    <div className="flex items-center justify-between gap-2">
-                      {metaNotice ? (
-                        <span className="text-[11px] text-emerald-400">{metaNotice}</span>
-                      ) : (
-                        <span />
-                      )}
-                      <Button size="sm" onClick={() => void handleSaveMetadata()}>
-                        {t(lang, "meta.save")}
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{t(lang, "jobs.title")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              {jobs.length === 0 ? (
-                <p className="text-slate-500">{t(lang, "jobs.empty")}</p>
-              ) : (
-                jobs.map((j) => (
-                  <div key={j.id} className="rounded-md border border-slate-800 bg-slate-950/60 p-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-[11px]">{j.strategy || j.type}</span>
-                      <Badge
-                        variant={
-                          j.status === "completed"
-                            ? "success"
-                            : j.status === "failed"
-                              ? "destructive"
-                              : "default"
-                        }
-                      >
-                        {j.status}
-                      </Badge>
-                    </div>
-                    <div className="mt-1 text-[11px] text-slate-400">
-                      {j.migrated} migrated · {j.skipped} skipped · {formatBytes(j.bytesSaved)} saved
-                    </div>
-                  </div>
-                ))
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      </main>
-
-      {/* 삭제 확인 모달 */}
-      {deleteTarget && (
-        <div className="fixed inset-0 flex items-center justify-center bg-black/60 p-4">
-          <Card className="w-full max-w-md">
-            <CardHeader>
-              <CardTitle>{t(lang, "delete.confirm", { key: deleteTarget })}</CardTitle>
-            </CardHeader>
-            <CardContent className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setDeleteTarget(null)}>
-                {t(lang, "common.cancel")}
-              </Button>
-              <Button variant="destructive" onClick={() => void handleConfirmDelete()}>
-                {t(lang, "common.confirm")}
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {/* 마이그레이션 모달 */}
-      {showMigrate && (
-        <div className="fixed inset-0 flex items-center justify-center bg-black/60 p-4">
-          <Card className="w-full max-w-md">
-            <CardHeader>
-              <CardTitle>{t(lang, "migrate.title")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-xs">
-              <div>
-                <label className="mb-1 block text-slate-400">{t(lang, "migrate.src_profile")}</label>
-                <Input value={`${selectedProfile}:${prefix}`} disabled />
-              </div>
-              <div>
-                <label className="mb-1 block text-slate-400">{t(lang, "migrate.dst_profile")}</label>
-                <select
-                  className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm"
-                  value={migDst}
-                  onChange={(e) => setMigDst(e.target.value)}
-                >
-                  {profiles.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name} ({p.driver})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-slate-400">{t(lang, "migrate.strategy")}</label>
-                <select
-                  className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm"
-                  value={migStrategy}
-                  onChange={(e) => setMigStrategy(e.target.value)}
-                >
-                  <option value="auto">auto</option>
-                  <option value="server-side">server-side</option>
-                  <option value="url-pull">url-pull</option>
-                  <option value="stream">stream</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-slate-400">{t(lang, "migrate.metadata_mode")}</label>
-                <select
-                  className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm"
-                  value={migMetaMode}
-                  onChange={(e) => setMigMetaMode(e.target.value as "best-effort" | "strict" | "skip")}
-                >
-                  <option value="best-effort">best-effort</option>
-                  <option value="strict">strict</option>
-                  <option value="skip">skip</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-slate-400">{t(lang, "migrate.include_prefixes")}</label>
-                <Input
-                  placeholder="logs/, backup/"
-                  value={migIncludePrefixes}
-                  onChange={(e) => setMigIncludePrefixes(e.target.value)}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-slate-400">{t(lang, "migrate.include_suffixes")}</label>
-                <Input
-                  placeholder=".parquet, .json"
-                  value={migIncludeSuffixes}
-                  onChange={(e) => setMigIncludeSuffixes(e.target.value)}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-slate-400">{t(lang, "migrate.include_globs")}</label>
-                <Input
-                  placeholder="**/*.csv"
-                  value={migIncludeGlobs}
-                  onChange={(e) => setMigIncludeGlobs(e.target.value)}
-                />
-              </div>
-              <label className="flex items-center gap-2 text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={migDryRun}
-                  onChange={(e) => setMigDryRun(e.target.checked)}
-                />
-                {t(lang, "migrate.dry_run")}
-              </label>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="outline" onClick={() => setShowMigrate(false)}>
-                  {t(lang, "common.cancel")}
-                </Button>
-                <Button onClick={() => void handleStartMigration()}>
-                  {t(lang, "migrate.start")}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {/* 미완료 멀티파트 업로드 모달 */}
-      {showMultiparts && (
-        <div className="fixed inset-0 flex items-center justify-center bg-black/60 p-4">
-          <Card className="w-full max-w-lg">
-            <CardHeader>
-              <CardTitle>{t(lang, "multiparts.title")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-xs">
-              {multipartNotice && (
-                <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-emerald-300">
-                  {multipartNotice}
-                </div>
-              )}
-              {multiparts.length === 0 ? (
-                <p className="py-4 text-center text-slate-500">{t(lang, "multiparts.empty")}</p>
-              ) : (
-                <div className="max-h-64 space-y-2 overflow-y-auto">
-                  {multiparts.map((u) => (
-                    <div
-                      key={`${u.key}:${u.uploadId}`}
-                      className="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-950/60 p-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate font-mono text-slate-200">{u.key}</div>
-                        <div className="truncate font-mono text-[10px] text-slate-500">{u.uploadId}</div>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="destructive"
-                        onClick={() => void handleAbortMultipart(u.key, u.uploadId)}
-                      >
-                        {t(lang, "multiparts.abort")}
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="outline" onClick={() => void loadMultiparts()}>
-                  {t(lang, "toolbar.refresh")}
-                </Button>
-                {multiparts.length > 0 && (
-                  <Button variant="destructive" onClick={() => void handleCleanMultiparts()}>
-                    {t(lang, "multiparts.clean_all")}
-                  </Button>
-                )}
-                <Button variant="secondary" onClick={() => setShowMultiparts(false)}>
-                  {t(lang, "common.close")}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+      <ToastStack
+        items={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
+      />
     </div>
   );
 }

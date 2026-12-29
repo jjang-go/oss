@@ -103,6 +103,39 @@ func TestServerAuthCRUDAndSSE(t *testing.T) {
 	if string(dlBytes) != "stream hello" {
 		t.Fatalf("downloaded body mismatch: %q", string(dlBytes))
 	}
+	if cd := res.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "attachment;") {
+		t.Fatalf("expected attachment disposition, got %q", cd)
+	}
+
+	// inline=1 미리보기 헤더 검증
+	inlineReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/profiles/src/download?key=docs/hello.txt&inline=1", nil)
+	inlineReq.Header.Set("Authorization", "Bearer "+token)
+	res, err = http.DefaultClient.Do(inlineReq)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("inline download failed: res=%v err=%v", res, err)
+	}
+	if cd := res.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "inline;") {
+		t.Fatalf("expected inline disposition, got %q", cd)
+	}
+	_ = res.Body.Close()
+
+	// POST /api/profiles/:profile/objects/batch-delete 검증
+	_, _ = srcMem.Put(context.Background(), "batch/one.txt", bytes.NewReader([]byte("1")), ossfs.PutOptions{})
+	_, _ = srcMem.Put(context.Background(), "batch/two.txt", bytes.NewReader([]byte("2")), ossfs.PutOptions{})
+	bdPayload, _ := json.Marshal(map[string]any{"keys": []string{"batch/one.txt", "batch/two.txt"}})
+	bdReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/profiles/src/objects/batch-delete", bytes.NewReader(bdPayload))
+	bdReq.Header.Set("Authorization", "Bearer "+token)
+	bdReq.Header.Set("Content-Type", "application/json")
+	res, err = http.DefaultClient.Do(bdReq)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("batch-delete failed: res=%v err=%v", res, err)
+	}
+	var bdRes app.BatchDeleteResult
+	_ = json.NewDecoder(res.Body).Decode(&bdRes)
+	_ = res.Body.Close()
+	if bdRes.Deleted != 2 || bdRes.Failed != 0 {
+		t.Fatalf("unexpected batch-delete result: %+v", bdRes)
+	}
 
 	// 5. SSE 구독 후 마이그레이션 시작 → job_completed 수신 확인
 	sseCtx, sseCancel := context.WithTimeout(context.Background(), 5*time.Second)

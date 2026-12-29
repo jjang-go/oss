@@ -68,6 +68,16 @@ func TestServiceProfilesCRUDAndMigrationEvents(t *testing.T) {
 	if err := svc.DeleteObject(ctx, "src", "docs/copy.txt"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := svc.PutObject(ctx, "src", "docs/b1.txt", bytes.NewReader([]byte("b1")), ossfs.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PutObject(ctx, "src", "docs/b2.txt", bytes.NewReader([]byte("b2")), ossfs.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	batchRes, err := svc.DeleteObjects(ctx, "src", []string{"docs/b1.txt", "docs/b2.txt"})
+	if err != nil || batchRes.Deleted != 2 || batchRes.Failed != 0 {
+		t.Fatalf("DeleteObjects failed: res=%+v err=%v", batchRes, err)
+	}
 
 	// 비동기 마이그레이션 및 실시간 이벤트 구독
 	ch, cancel := svc.SubscribeEvents()

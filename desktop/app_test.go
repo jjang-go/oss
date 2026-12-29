@@ -43,6 +43,12 @@ func TestDesktopAppBindings(t *testing.T) {
 	if err := a.DeleteObject("dev", "docs/copy.txt"); err != nil {
 		t.Fatalf("DeleteObject failed: %v", err)
 	}
+	_, _ = mem.Put(context.Background(), "batch/a.txt", bytes.NewReader([]byte("a")), ossfs.PutOptions{})
+	_, _ = mem.Put(context.Background(), "batch/b.txt", bytes.NewReader([]byte("b")), ossfs.PutOptions{})
+	bdRes, err := a.DeleteObjects("dev", []string{"batch/a.txt", "batch/b.txt"})
+	if err != nil || bdRes.Deleted != 2 || bdRes.Failed != 0 {
+		t.Fatalf("DeleteObjects failed: res=%+v err=%v", bdRes, err)
+	}
 	if langs := a.SupportedLanguages(); len(langs) < 2 {
 		t.Fatalf("expected at least en and ko, got %v", langs)
 	}
