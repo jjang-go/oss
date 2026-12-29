@@ -14,18 +14,56 @@ export interface ProfileSummary {
   isDefault: boolean;
 }
 
+export interface SystemMetadata {
+  contentType?: string;
+  cacheControl?: string;
+  contentDisposition?: string;
+  contentEncoding?: string;
+  contentLanguage?: string;
+  expires?: string;
+}
+
 export interface ObjectInfo {
   key: string;
   size: number;
   modTime: string;
   etag?: string;
   contentType?: string;
+  cacheControl?: string;
+  contentDisposition?: string;
+  contentEncoding?: string;
+  contentLanguage?: string;
+  expires?: string;
   checksums?: {
     md5?: string;
     sha256?: string;
     crc32c?: string;
   };
+  metadata?: Record<string, string>;
+  storageClass?: string;
+  versionId?: string;
+  encryption?: string;
   multipartPartCount?: number;
+}
+
+export interface MetadataUpdateOptions {
+  system?: SystemMetadata;
+  replaceSystem?: boolean;
+  metadata?: Record<string, string>;
+  replaceMetadata?: boolean;
+  deleteKeys?: string[];
+}
+
+export interface MultipartUploadInfo {
+  key: string;
+  uploadId: string;
+  initiated?: string;
+}
+
+export interface MultipartCleanResult {
+  aborted: number;
+  failed: number;
+  keys?: string[];
 }
 
 export interface ListPage {
@@ -41,10 +79,17 @@ export interface MigrateRequest {
   dstProfile: string;
   dstPrefix: string;
   strategy: string;
+  metadataMode?: "best-effort" | "strict" | "skip";
   dryRun: boolean;
   force: boolean;
   concurrency: number;
   partSizeMB: number;
+  include?: string[];
+  exclude?: string[];
+  includePrefixes?: string[];
+  excludePrefixes?: string[];
+  includeSuffixes?: string[];
+  excludeSuffixes?: string[];
 }
 
 export interface JobInfo {
@@ -73,7 +118,11 @@ export interface OssApiClient {
   listProfiles(): Promise<ProfileSummary[]>;
   listObjects(profile: string, prefix: string): Promise<ListPage>;
   statObject(profile: string, key: string): Promise<ObjectInfo>;
+  updateMetadata(profile: string, key: string, opts: MetadataUpdateOptions): Promise<ObjectInfo>;
   deleteObject(profile: string, key: string): Promise<void>;
+  listMultiparts(profile: string, prefix: string): Promise<MultipartUploadInfo[]>;
+  abortMultipart(profile: string, key: string, uploadId: string): Promise<void>;
+  cleanMultiparts(profile: string, prefix: string, olderThanSeconds: number): Promise<MultipartCleanResult>;
   uploadFile?(profile: string, key: string, file: File): Promise<ObjectInfo>;
   downloadUrl?(profile: string, key: string): string;
   startMigration(req: MigrateRequest): Promise<JobInfo>;
@@ -123,10 +172,38 @@ export class HttpApiClient implements OssApiClient {
     return this.json<ObjectInfo>(`/api/profiles/${encodeURIComponent(profile)}/stat?${q.toString()}`);
   }
 
+  updateMetadata(profile: string, key: string, opts: MetadataUpdateOptions) {
+    return this.json<ObjectInfo>(`/api/profiles/${encodeURIComponent(profile)}/metadata`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, ...opts }),
+    });
+  }
+
   async deleteObject(profile: string, key: string) {
     const q = new URLSearchParams({ key });
     await this.json(`/api/profiles/${encodeURIComponent(profile)}/objects?${q.toString()}`, {
       method: "DELETE",
+    });
+  }
+
+  listMultiparts(profile: string, prefix: string) {
+    const q = new URLSearchParams({ prefix });
+    return this.json<MultipartUploadInfo[]>(`/api/profiles/${encodeURIComponent(profile)}/multiparts?${q.toString()}`);
+  }
+
+  async abortMultipart(profile: string, key: string, uploadId: string) {
+    const q = new URLSearchParams({ key, uploadId });
+    await this.json(`/api/profiles/${encodeURIComponent(profile)}/multiparts?${q.toString()}`, {
+      method: "DELETE",
+    });
+  }
+
+  cleanMultiparts(profile: string, prefix: string, olderThanSeconds: number) {
+    return this.json<MultipartCleanResult>(`/api/profiles/${encodeURIComponent(profile)}/multiparts/clean`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prefix, olderThanSeconds }),
     });
   }
 
@@ -187,7 +264,11 @@ interface WailsWindow extends Window {
         ListProfiles: () => Promise<ProfileSummary[]>;
         ListObjects: (profile: string, prefix: string, recursive: boolean, limit: number) => Promise<ListPage>;
         StatObject: (profile: string, key: string) => Promise<ObjectInfo>;
+        UpdateObjectMetadata: (profile: string, key: string, opts: MetadataUpdateOptions) => Promise<ObjectInfo>;
         DeleteObject: (profile: string, key: string) => Promise<void>;
+        ListMultipartUploads: (profile: string, prefix: string) => Promise<MultipartUploadInfo[]>;
+        AbortMultipartUpload: (profile: string, key: string, uploadId: string) => Promise<void>;
+        CleanMultipartUploads: (profile: string, prefix: string, olderThanSeconds: number) => Promise<MultipartCleanResult>;
         StartMigration: (req: MigrateRequest) => Promise<JobInfo>;
         ListJobs: () => Promise<JobInfo[]>;
       };
@@ -220,8 +301,24 @@ export class WailsApiClient implements OssApiClient {
     return this.app.StatObject(profile, key);
   }
 
+  updateMetadata(profile: string, key: string, opts: MetadataUpdateOptions) {
+    return this.app.UpdateObjectMetadata(profile, key, opts);
+  }
+
   deleteObject(profile: string, key: string) {
     return this.app.DeleteObject(profile, key);
+  }
+
+  listMultiparts(profile: string, prefix: string) {
+    return this.app.ListMultipartUploads(profile, prefix);
+  }
+
+  abortMultipart(profile: string, key: string, uploadId: string) {
+    return this.app.AbortMultipartUpload(profile, key, uploadId);
+  }
+
+  cleanMultiparts(profile: string, prefix: string, olderThanSeconds: number) {
+    return this.app.CleanMultipartUploads(profile, prefix, olderThanSeconds);
   }
 
   startMigration(req: MigrateRequest) {

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/jjang-go/oss/internal/app"
 	"github.com/jjang-go/oss/internal/i18n"
@@ -76,6 +77,30 @@ func (a *App) DeleteObject(profile, key string) error {
 // CopyObject는 동일 프로파일 내에서 서버사이드 복사를 수행한다.
 func (a *App) CopyObject(profile, srcKey, dstKey string) (ossfs.ObjectInfo, error) {
 	return a.svc.CopyObject(a.ctx, profile, srcKey, dstKey)
+}
+
+// UpdateObjectMetadata는 본문 재업로드 없이 객체의 시스템·사용자 메타데이터를 갱신한다.
+func (a *App) UpdateObjectMetadata(profile, key string, opts ossfs.MetadataUpdateOptions) (ossfs.ObjectInfo, error) {
+	return a.svc.UpdateObjectMetadata(a.ctx, profile, key, opts)
+}
+
+// ListMultipartUploads는 미완료 멀티파트 업로드 세션 목록을 반환한다.
+func (a *App) ListMultipartUploads(profile, prefix string) ([]ossfs.MultipartUploadInfo, error) {
+	return a.svc.ListMultipartUploads(a.ctx, profile, prefix)
+}
+
+// AbortMultipartUpload는 지정한 미완료 멀티파트 업로드 세션을 중단한다.
+func (a *App) AbortMultipartUpload(profile, key, uploadID string) error {
+	return a.svc.AbortMultipartUpload(a.ctx, profile, key, uploadID)
+}
+
+// CleanMultipartUploads는 지정 기준을 초과한 미완료 멀티파트 업로드 세션을 일괄 정리한다.
+func (a *App) CleanMultipartUploads(profile, prefix string, olderThanSeconds int64) (app.MultipartCleanResult, error) {
+	var olderThan time.Duration
+	if olderThanSeconds > 0 {
+		olderThan = time.Duration(olderThanSeconds) * time.Second
+	}
+	return a.svc.CleanMultipartUploads(a.ctx, profile, prefix, olderThan)
 }
 
 // StartMigration은 비동기 마이그레이션 작업을 시작한다.

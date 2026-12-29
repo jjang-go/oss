@@ -286,6 +286,77 @@ func (s *Service) UpdateObjectMetadata(ctx context.Context, profile, key string,
 	return updater.UpdateMetadata(ctx, key, opts)
 }
 
+// MultipartCleanResult는 미완료 멀티파트 업로드 일괄 정리 결과다.
+type MultipartCleanResult struct {
+	Aborted int      `json:"aborted"`
+	Failed  int      `json:"failed"`
+	Keys    []string `json:"keys,omitempty"`
+}
+
+// ListMultipartUploads는 지정 프리픽스 아래 미완료 멀티파트 업로드 세션 목록을 반환한다.
+func (s *Service) ListMultipartUploads(ctx context.Context, profile, prefix string) ([]ossfs.MultipartUploadInfo, error) {
+	store, _, err := s.openProfile(ctx, profile)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	lister, ok := ossfs.AsMultipartLister(store)
+	if !ok {
+		return nil, fmt.Errorf("%w: MultipartLister", ossfs.ErrNotSupported)
+	}
+	return lister.ListMultipartUploads(ctx, prefix)
+}
+
+// AbortMultipartUpload는 지정한 미완료 멀티파트 업로드 세션을 중단하고 임시 파트를 정리한다.
+func (s *Service) AbortMultipartUpload(ctx context.Context, profile, key, uploadID string) error {
+	store, _, err := s.openProfile(ctx, profile)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	uploader, ok := ossfs.AsMultipartUploader(store)
+	if !ok {
+		return fmt.Errorf("%w: MultipartUploader", ossfs.ErrNotSupported)
+	}
+	return uploader.AbortMultipart(ctx, key, uploadID)
+}
+
+// CleanMultipartUploads는 olderThan 기준을 초과한 미완료 멀티파트 업로드 세션을 일괄 중단한다.
+// olderThan이 0 이하이면 조회된 모든 미완료 세션을 정리한다.
+func (s *Service) CleanMultipartUploads(ctx context.Context, profile, prefix string, olderThan time.Duration) (MultipartCleanResult, error) {
+	store, _, err := s.openProfile(ctx, profile)
+	if err != nil {
+		return MultipartCleanResult{}, err
+	}
+	defer store.Close()
+	lister, ok := ossfs.AsMultipartLister(store)
+	if !ok {
+		return MultipartCleanResult{}, fmt.Errorf("%w: MultipartLister", ossfs.ErrNotSupported)
+	}
+	uploader, ok := ossfs.AsMultipartUploader(store)
+	if !ok {
+		return MultipartCleanResult{}, fmt.Errorf("%w: MultipartUploader", ossfs.ErrNotSupported)
+	}
+	uploads, err := lister.ListMultipartUploads(ctx, prefix)
+	if err != nil {
+		return MultipartCleanResult{}, err
+	}
+	var res MultipartCleanResult
+	now := time.Now()
+	for _, u := range uploads {
+		if olderThan > 0 && !u.Initiated.IsZero() && now.Sub(u.Initiated) < olderThan {
+			continue
+		}
+		if err := uploader.AbortMultipart(ctx, u.Key, u.UploadID); err != nil {
+			res.Failed++
+			continue
+		}
+		res.Aborted++
+		res.Keys = append(res.Keys, u.Key)
+	}
+	return res, nil
+}
+
 // StartMigration은 마이그레이션 작업을 비동기로 시작하고 즉시 JobInfo를 반환한다.
 func (s *Service) StartMigration(ctx context.Context, req MigrateRequest) (JobInfo, error) {
 	srcStore, srcProf, err := s.openProfile(ctx, req.SrcProfile)

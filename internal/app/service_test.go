@@ -100,3 +100,102 @@ func TestServiceProfilesCRUDAndMigrationEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceMetadataMultipartAndFilteredMigration(t *testing.T) {
+	srcMem := memory.New(0)
+	dstMem := memory.New(0)
+	cfg := &config.AppConfig{
+		DefaultProfile: "src",
+		Profiles: map[string]config.ProfileConfig{
+			"src": {Driver: "s3", Bucket: "b-src", Endpoint: "http://src"},
+			"dst": {Driver: "s3-compat", Bucket: "b-dst", Endpoint: "http://dst"},
+		},
+	}
+	svc := app.NewService(app.ServiceOptions{
+		SecretStore:  secret.NewMemoryStore(),
+		ConfigLoader: func(_ string) (*config.AppConfig, error) { return cfg, nil },
+		StoreOpener: func(_ context.Context, prof config.ProfileConfig) (ossfs.Store, error) {
+			if prof.Bucket == "b-src" {
+				return srcMem, nil
+			}
+			return dstMem, nil
+		},
+	})
+	ctx := context.Background()
+
+	// 1. 메타데이터 조회/수정 (내부 키 보존 포함)
+	if _, err := svc.PutObject(ctx, "src", "docs/meta.json", bytes.NewReader([]byte(`{"ok":true}`)), ossfs.PutOptions{
+		ContentType: "application/json",
+		Metadata:    map[string]string{"owner": "alice", "stage": "dev"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := svc.UpdateObjectMetadata(ctx, "src", "docs/meta.json", ossfs.MetadataUpdateOptions{
+		System:     ossfs.SystemMetadata{CacheControl: "max-age=60"},
+		Metadata:   map[string]string{"owner": "bob"},
+		DeleteKeys: []string{"stage"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateObjectMetadata failed: %v", err)
+	}
+	if updated.CacheControl != "max-age=60" || updated.Metadata["owner"] != "bob" || updated.Metadata["stage"] != "" {
+		t.Fatalf("unexpected updated metadata: %+v", updated)
+	}
+
+	// 2. 미완료 멀티파트 조회·중단·일괄 정리
+	id1, err := srcMem.CreateMultipart(ctx, "uploads/part1.bin", ossfs.MultipartInitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srcMem.CreateMultipart(ctx, "uploads/part2.bin", ossfs.MultipartInitOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.ListMultipartUploads(ctx, "src", "uploads/")
+	if err != nil || len(list) != 2 {
+		t.Fatalf("ListMultipartUploads failed: list=%+v err=%v", list, err)
+	}
+	if err := svc.AbortMultipartUpload(ctx, "src", "uploads/part1.bin", id1); err != nil {
+		t.Fatalf("AbortMultipartUpload failed: %v", err)
+	}
+	cleanRes, err := svc.CleanMultipartUploads(ctx, "src", "uploads/", 0)
+	if err != nil || cleanRes.Aborted != 1 || cleanRes.Failed != 0 {
+		t.Fatalf("CleanMultipartUploads failed: res=%+v err=%v", cleanRes, err)
+	}
+
+	// 3. 필터(includeSuffixes) + metadataMode 마이그레이션
+	_, _ = svc.PutObject(ctx, "src", "docs/skip.txt", bytes.NewReader([]byte("skip")), ossfs.PutOptions{})
+	ch, cancel := svc.SubscribeEvents()
+	defer cancel()
+	job, err := svc.StartMigration(ctx, app.MigrateRequest{
+		SrcProfile:      "src",
+		SrcPrefix:       "docs/",
+		DstProfile:      "dst",
+		DstPrefix:       "out/",
+		Strategy:        "auto",
+		MetadataMode:    "strict",
+		IncludeSuffixes: []string{".json"},
+	})
+	if err != nil {
+		t.Fatalf("StartMigration failed: %v", err)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Job.ID != job.ID {
+				continue
+			}
+			if ev.Type == "job_failed" {
+				t.Fatalf("filtered migration failed: %+v", ev.Job)
+			}
+			if ev.Type == "job_completed" {
+				if ev.Job.Migrated != 1 {
+					t.Fatalf("expected only .json migrated, got %+v", ev.Job)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for filtered migration")
+		}
+	}
+}
