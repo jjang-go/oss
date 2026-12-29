@@ -6,7 +6,7 @@
 
 ## 목적과 주요 기능
 
-현재 **Phase 1 ~ Phase 13** 범위가 구현되어 있다(Phase 14~16은 순차 진행 예정).
+현재 **Phase 1 ~ Phase 16** 범위가 구현되어 있다.
 
 - **독립 공용 패키지(`pkg/ossfs`)**: CLI·웹·GUI·로거 의존성이 없는 순수 Go 표준 라이브러리 패키지로 `Store`, `Logger`, 선택 기능(`ServerSideCopier`, `BatchDeleter`, `Presigner`) + `AsCapability`, Go 표준 `io/fs.FS` 어댑터(`AsIOFS`), 레지스트리, 미들웨어(`WithLogging`, `WithRetry`, `WithProgress`)를 제공한다.
 - **영문 로그(`uber-go/zap`) 및 다국어(i18n)**: 런타임 오류와 로그는 영어로 통일하며, 기본 표시 언어는 영어(`en`)다. `--lang ko`(또는 `OSS_LANG`, 설정 파일 `language`)로 한국어 전환이 가능하며, 새 언어는 `internal/i18n/locales/<lang>.json` 파일만 추가해 확장할 수 있다.
@@ -193,3 +193,4 @@ store, err := ossfs.Open(ctx, ossfs.DriverConfig{
 - [아키텍처 지도](./ARCHITECTURE.md)
 - [로드맵](./docs/ROADMAP.md)
 - [Phase 1 명세](./docs/specs/phase1-core-cli.md)
+- [실 클라우드 계정 E2E 검증 체크리스트](./docs/guides/cloud-e2e-checklist.md)
