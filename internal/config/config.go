@@ -16,6 +16,15 @@ import (
 
 const maskedValue = "***"
 
+// ErrPlaintextSecretInConfig는 설정 파일(YAML)에 평문 secret_key 또는 session_token이 포함됐을 때 반환한다.
+var ErrPlaintextSecretInConfig = errors.New("config: plaintext secret_key or session_token is forbidden in config file")
+
+// LoadOptions는 설정 파일 로딩 보안 정책 옵션이다.
+type LoadOptions struct {
+	// AllowPlaintextSecrets가 true일 때만 YAML 파일의 평문 secret_key/session_token을 허용한다.
+	AllowPlaintextSecrets bool
+}
+
 // ProfileConfig는 단일 Object Storage 연결 프로파일 설정이다.
 type ProfileConfig struct {
 	Driver                 string `mapstructure:"driver" json:"driver"`
@@ -94,6 +103,50 @@ func (p ProfileConfig) ResolveSecrets(store secret.Store) (ProfileConfig, error)
 	return cp, nil
 }
 
+// EffectiveAuthMode는 명시값·참조·드라이버 특성을 반영해 실제 사용할 인증 모드를 결정한다.
+// AWS(s3), Azure(azblob), GCP(gcs)는 별도 비밀 참조가 없으면 항상 native를 기본값으로 사용한다.
+func (p ProfileConfig) EffectiveAuthMode() string {
+	if mode := strings.ToLower(strings.TrimSpace(p.AuthMode)); mode != "" {
+		return mode
+	}
+	if strings.TrimSpace(p.SecretRef) != "" {
+		return "keyring"
+	}
+	if strings.TrimSpace(p.SecretKeyEnv) != "" || strings.TrimSpace(p.AccessKeyEnv) != "" || strings.TrimSpace(p.SessionTokenEnv) != "" {
+		return "env"
+	}
+	switch strings.ToLower(strings.TrimSpace(p.Driver)) {
+	case "s3", "azblob", "gcs":
+		return "native"
+	}
+	if p.SecretKey != "" || p.AccessKey != "" {
+		return "static"
+	}
+	return "native"
+}
+
+// Validate는 프로파일 인증 모드와 참조 스킴의 일관성을 검증한다.
+func (p ProfileConfig) Validate() error {
+	mode := p.EffectiveAuthMode()
+	switch mode {
+	case "native", "keyring", "env", "static":
+	default:
+		return fmt.Errorf("config: unsupported auth_mode %q (valid: native, keyring, env, static)", mode)
+	}
+	if ref := strings.TrimSpace(p.SecretRef); ref != "" {
+		if !strings.HasPrefix(ref, "keyring://") && !strings.HasPrefix(ref, "env://") {
+			return fmt.Errorf("config: invalid secret_ref scheme %q (expected keyring:// or env://)", ref)
+		}
+	}
+	if mode == "keyring" && strings.TrimSpace(p.SecretRef) == "" {
+		return errors.New("config: auth_mode \"keyring\" requires secret_ref (e.g. keyring://oss/<profile>)")
+	}
+	if mode == "env" && strings.TrimSpace(p.SecretKeyEnv) == "" && strings.TrimSpace(p.AccessKeyEnv) == "" && strings.TrimSpace(p.SessionTokenEnv) == "" {
+		return errors.New("config: auth_mode \"env\" requires at least one *_env reference")
+	}
+	return nil
+}
+
 // ToDriverConfig는 ProfileConfig를 ossfs.DriverConfig로 변환한다.
 func (p ProfileConfig) ToDriverConfig() ossfs.DriverConfig {
 	cfg := ossfs.DriverConfig{
@@ -102,7 +155,7 @@ func (p ProfileConfig) ToDriverConfig() ossfs.DriverConfig {
 		Region:   p.Region,
 		Endpoint: p.Endpoint,
 		Auth: ossfs.AuthConfig{
-			Mode:         p.AuthMode,
+			Mode:         p.EffectiveAuthMode(),
 			Profile:      p.AWSProfile,
 			AccessKey:    p.AccessKey,
 			SecretKey:    p.SecretKey,
@@ -152,9 +205,17 @@ func (c *AppConfig) ResolveProfile(name string) (string, ProfileConfig, error) {
 	return target, prof, nil
 }
 
-// Load는 지정 경로 → OSS_CONFIG 환경 변수 → ./oss.yaml → ~/.config/oss/config.yaml 순으로 설정 파일을 찾고,
-// OSS_* 환경 변수 오버라이드를 병합해 AppConfig를 반환한다.
+// Load는 기본 보안 정책(YAML 평문 비밀 차단)으로 설정 파일을 로드한다.
+// 테스트나 레거시 환경에서만 OSS_ALLOW_PLAINTEXT_SECRETS=1(또는 true)로 우회할 수 있다.
 func Load(configPath string) (*AppConfig, error) {
+	allowEnv := strings.ToLower(strings.TrimSpace(os.Getenv("OSS_ALLOW_PLAINTEXT_SECRETS")))
+	allow := allowEnv == "1" || allowEnv == "true"
+	return LoadWithOptions(configPath, LoadOptions{AllowPlaintextSecrets: allow})
+}
+
+// LoadWithOptions는 지정 경로 → OSS_CONFIG 환경 변수 → ./oss.yaml → ~/.config/oss/config.yaml 순으로 설정 파일을 찾고,
+// 평문 비밀 검사·기본 인증 모드 정규화·OSS_* 환경 변수 오버라이드를 병합해 AppConfig를 반환한다.
+func LoadWithOptions(configPath string, opts LoadOptions) (*AppConfig, error) {
 	v := viper.New()
 	v.SetEnvPrefix("OSS")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
@@ -201,6 +262,18 @@ func Load(configPath string) (*AppConfig, error) {
 		cfg.Profiles = make(map[string]ProfileConfig)
 	}
 
+	// 환경 변수 오버라이드 병합 전에 YAML 파일에 평문 비밀값이 들어왔는지 먼저 차단한다.
+	for name, prof := range cfg.Profiles {
+		if !opts.AllowPlaintextSecrets && (prof.SecretKey != "" || prof.SessionToken != "") {
+			return nil, fmt.Errorf("%w: profile %q (use auth_mode: native, secret_ref: keyring://..., or secret_key_env)", ErrPlaintextSecretInConfig, name)
+		}
+		prof.AuthMode = prof.EffectiveAuthMode()
+		if err := prof.Validate(); err != nil {
+			return nil, fmt.Errorf("profile %q: %w", name, err)
+		}
+		cfg.Profiles[name] = prof
+	}
+
 	// 환경 변수 OSS_DEFAULT_PROFILE로 기본 프로파일을 덮어쓸 수 있다.
 	if envDefault := strings.TrimSpace(os.Getenv("OSS_DEFAULT_PROFILE")); envDefault != "" {
 		cfg.DefaultProfile = envDefault
@@ -231,6 +304,12 @@ func Load(configPath string) (*AppConfig, error) {
 		}
 		if st := strings.TrimSpace(os.Getenv("OSS_SESSION_TOKEN")); st != "" {
 			prof.SessionToken = st
+		}
+		if strings.TrimSpace(prof.AuthMode) == "" || (os.Getenv("OSS_SECRET_KEY") != "" && prof.SecretRef == "" && prof.SecretKeyEnv == "") {
+			prof.AuthMode = prof.EffectiveAuthMode()
+		}
+		if err := prof.Validate(); err != nil {
+			return nil, fmt.Errorf("profile %q: %w", name, err)
 		}
 		cfg.Profiles[name] = prof
 	}

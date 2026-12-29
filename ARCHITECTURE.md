@@ -30,7 +30,7 @@ Google Cloud Go SDK(`cloud.google.com/go/storage`) 기반 `gcs` 드라이버다.
 
 ### `internal/config`
 
-Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일, 인증 참조(`auth_mode`, `aws_profile`, `*_env`, `secret_ref`), 기본 표시 언어(`Language`)를 관리한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `Masked`, `ResolveSecrets`, `ToDriverConfig`, `ResolveProfile`.
+Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일, 인증 참조(`auth_mode`, `aws_profile`, `*_env`, `secret_ref`), 기본 표시 언어(`Language`)를 관리한다. 기본 로딩은 YAML 평문 `secret_key`/`session_token`을 차단(`ErrPlaintextSecretInConfig`)하고, AWS/Azure/GCP는 `native`를 기본값으로 정규화하며, 로컬 인증 체인 존재 여부(`ProbeNativeAuth`)를 비밀 원문 읽기 없이 점검한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `LoadOptions`, `LoadWithOptions`, `ErrPlaintextSecretInConfig`, `EffectiveAuthMode`, `Validate`, `NativeAuthStatus`, `ProbeNativeAuth`, `Masked`, `ResolveSecrets`, `ToDriverConfig`, `ResolveProfile`.
 
 ### `internal/secret`
 

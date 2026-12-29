@@ -111,6 +111,8 @@
   "cli.auth.saved": "Saved secret to {{.Ref}}",
   "cli.auth.deleted": "Deleted secret from {{.Ref}}",
   "cli.auth.check_ok": "Auth OK (profile: {{.Profile}}, mode: {{.Mode}})",
+  "cli.auth.native_ready": "Auth OK (profile: {{.Profile}}, mode: {{.Mode}}, source: {{.Source}})",
+  "cli.auth.native_hint": "Native credentials not detected for {{.Profile}} ({{.Driver}}). Run: {{.Hint}}",
   "cli.multipart.empty": "No incomplete multipart uploads.",
   "cli.multipart.clean_summary": "Aborted {{.Aborted}} incomplete upload(s) (failed: {{.Failed}})"
 }

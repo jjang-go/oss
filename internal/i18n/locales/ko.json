@@ -111,6 +111,8 @@
   "cli.auth.saved": "OS 키체인에 비밀값 저장됨: {{.Ref}}",
   "cli.auth.deleted": "OS 키체인에서 비밀값 삭제됨: {{.Ref}}",
   "cli.auth.check_ok": "인증 설정 확인 완료 (프로파일: {{.Profile}}, 방식: {{.Mode}})",
+  "cli.auth.native_ready": "인증 설정 확인 완료 (프로파일: {{.Profile}}, 방식: {{.Mode}}, 출처: {{.Source}})",
+  "cli.auth.native_hint": "{{.Profile}} ({{.Driver}})의 네이티브 인증 정보를 찾지 못했습니다. 실행: {{.Hint}}",
   "cli.multipart.empty": "미완료 멀티파트 업로드가 없습니다.",
   "cli.multipart.clean_summary": "미완료 업로드 {{.Aborted}}건 정리 완료 (실패: {{.Failed}}건)"
 }
