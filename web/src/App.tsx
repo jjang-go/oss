@@ -187,6 +187,7 @@ export function App() {
       },
       onError: handleApiError,
     });
+    setSelectedObj(null);
     setShowActivityDrawer(true);
   };
 
@@ -242,6 +243,7 @@ export function App() {
     try {
       const job = await client.startMigration(req);
       notify(t(lang, "migrate.started", { strategy: job.strategy || req.strategy }), "success");
+      setSelectedObj(null);
       setShowActivityDrawer(true);
     } catch (err) {
       handleApiError(err);
@@ -408,7 +410,7 @@ export function App() {
           </main>
 
           {/* 우측 슬라이드 인스펙터 시트 */}
-          {activeView === "explorer" && selectedObj && (
+          {activeView === "explorer" && selectedObj && !showActivityDrawer && (
             <InspectorSheet
               lang={lang}
               client={client}

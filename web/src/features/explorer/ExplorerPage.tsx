@@ -195,7 +195,7 @@ export function ExplorerPage({
         <table className="w-full border-collapse text-left text-xs">
           <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--surface)] text-[11px] font-medium text-[var(--fg-muted)]">
             <tr>
-              <th className="w-10 px-4 py-2.5">
+              <th className="w-10 whitespace-nowrap px-4 py-2.5">
                 <input
                   type="checkbox"
                   checked={allChecked}
@@ -204,7 +204,7 @@ export function ExplorerPage({
                   aria-label="Select all"
                 />
               </th>
-              <th className="px-2 py-2.5">
+              <th className="whitespace-nowrap px-2 py-2.5">
                 <button
                   type="button"
                   onClick={() => toggleSort("name")}
@@ -214,7 +214,7 @@ export function ExplorerPage({
                   {sortIcon("name")}
                 </button>
               </th>
-              <th className="w-28 px-3 py-2.5 text-right">
+              <th className="w-28 whitespace-nowrap px-3 py-2.5 text-right">
                 <button
                   type="button"
                   onClick={() => toggleSort("size")}
@@ -224,7 +224,7 @@ export function ExplorerPage({
                   {sortIcon("size")}
                 </button>
               </th>
-              <th className="hidden w-36 px-3 py-2.5 text-right sm:table-cell">
+              <th className="hidden w-36 whitespace-nowrap px-3 py-2.5 text-right sm:table-cell">
                 <button
                   type="button"
                   onClick={() => toggleSort("modTime")}
@@ -234,7 +234,7 @@ export function ExplorerPage({
                   {sortIcon("modTime")}
                 </button>
               </th>
-              <th className="w-28 px-4 py-2.5 text-right">{t(lang, "table.actions")}</th>
+              <th className="w-28 whitespace-nowrap px-4 py-2.5 text-right">{t(lang, "table.actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--border)]">
@@ -297,10 +297,10 @@ export function ExplorerPage({
                       </span>
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono text-[11px] text-[var(--fg-muted)]">
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[11px] text-[var(--fg-muted)]">
                     {formatBytes(o.size)}
                   </td>
-                  <td className="hidden px-3 py-2.5 text-right text-[11px] text-[var(--fg-subtle)] sm:table-cell">
+                  <td className="hidden whitespace-nowrap px-3 py-2.5 text-right text-[11px] text-[var(--fg-subtle)] sm:table-cell">
                     {formatRelativeDate(o.modTime)}
                   </td>
                   <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
