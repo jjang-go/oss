@@ -120,3 +120,42 @@ func TestTUIModelNavigationFilterDeleteAndLangToggle(t *testing.T) {
 		t.Fatalf("expected tea.Quit command on q")
 	}
 }
+
+func TestTUIModelInspect3TierMetadata(t *testing.T) {
+	ctx := context.Background()
+	p := memory.New(0)
+	_, err := p.Put(ctx, "report.json", bytes.NewReader([]byte(`{"ok":true}`)), ossfs.PutOptions{
+		ContentType: "application/json",
+		System: ossfs.SystemMetadata{
+			CacheControl:    "max-age=300",
+			ContentLanguage: "ko",
+		},
+		Metadata: map[string]string{
+			"owner": "platform",
+			"tier":  "gold",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := tui.NewModel([]tui.ProfileEntry{{Name: "main", Store: p}}, "", i18n.New("en"))
+	next, _ := m.Update(execCmd(m.Init()))
+	m = next.(tui.Model)
+
+	// 'i' 키로 인플레이스 Stat 조회 실행
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	m = next.(tui.Model)
+	if cmd == nil {
+		t.Fatalf("expected statCmd on 'i' key")
+	}
+	next, _ = m.Update(execCmd(cmd))
+	m = next.(tui.Model)
+
+	view := m.View()
+	for _, want := range []string{"System Metadata", "max-age=300", "User Metadata", "owner=platform", "tier=gold"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected %q in TUI detail panel:\n%s", want, view)
+		}
+	}
+}

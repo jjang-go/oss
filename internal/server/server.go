@@ -12,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v5"
 	"go.uber.org/zap"
@@ -163,6 +164,84 @@ func New(svc *app.Service, cfg Config) *echo.Echo {
 		return c.JSON(http.StatusOK, info)
 	})
 
+	protected.PATCH("/profiles/:profile/metadata", func(c *echo.Context) error {
+		profile := c.Param("profile")
+		var body struct {
+			Key             string               `json:"key"`
+			System          ossfs.SystemMetadata `json:"system"`
+			ReplaceSystem   bool                 `json:"replaceSystem"`
+			Metadata        map[string]string    `json:"metadata"`
+			ReplaceMetadata bool                 `json:"replaceMetadata"`
+			DeleteKeys      []string             `json:"deleteKeys"`
+			RemoveKeys      []string             `json:"removeKeys"`
+		}
+		if err := c.Bind(&body); err != nil {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		}
+		if strings.TrimSpace(body.Key) == "" {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "key is required"})
+		}
+		delKeys := append([]string(nil), body.DeleteKeys...)
+		delKeys = append(delKeys, body.RemoveKeys...)
+		info, err := svc.UpdateObjectMetadata(c.Request().Context(), profile, body.Key, ossfs.MetadataUpdateOptions{
+			System:          body.System,
+			ReplaceSystem:   body.ReplaceSystem,
+			Metadata:        body.Metadata,
+			ReplaceMetadata: body.ReplaceMetadata,
+			DeleteKeys:      delKeys,
+		})
+		if err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(http.StatusOK, info)
+	})
+
+	protected.GET("/profiles/:profile/multiparts", func(c *echo.Context) error {
+		profile := c.Param("profile")
+		prefix := c.QueryParam("prefix")
+		uploads, err := svc.ListMultipartUploads(c.Request().Context(), profile, prefix)
+		if err != nil {
+			return writeError(c, err)
+		}
+		if uploads == nil {
+			uploads = []ossfs.MultipartUploadInfo{}
+		}
+		return c.JSON(http.StatusOK, uploads)
+	})
+
+	protected.DELETE("/profiles/:profile/multiparts", func(c *echo.Context) error {
+		profile := c.Param("profile")
+		key := c.QueryParam("key")
+		uploadID := c.QueryParam("uploadId")
+		if key == "" || uploadID == "" {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "key and uploadId are required"})
+		}
+		if err := svc.AbortMultipartUpload(c.Request().Context(), profile, key, uploadID); err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"aborted": true, "key": key, "uploadId": uploadID})
+	})
+
+	protected.POST("/profiles/:profile/multiparts/clean", func(c *echo.Context) error {
+		profile := c.Param("profile")
+		var body struct {
+			Prefix           string `json:"prefix"`
+			OlderThanSeconds int64  `json:"olderThanSeconds"`
+		}
+		if err := c.Bind(&body); err != nil && !errors.Is(err, io.EOF) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		}
+		var olderThan time.Duration
+		if body.OlderThanSeconds > 0 {
+			olderThan = time.Duration(body.OlderThanSeconds) * time.Second
+		}
+		res, err := svc.CleanMultipartUploads(c.Request().Context(), profile, body.Prefix, olderThan)
+		if err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(http.StatusOK, res)
+	})
+
 	protected.POST("/migrations", func(c *echo.Context) error {
 		var req app.MigrateRequest
 		if err := c.Bind(&req); err != nil {
@@ -234,7 +313,7 @@ func corsMiddleware(allowed []string) echo.MiddlewareFunc {
 				h := c.Response().Header()
 				h.Set("Access-Control-Allow-Origin", origin)
 				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-				h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			}
 			if c.Request().Method == http.MethodOptions {
 				return c.NoContent(http.StatusNoContent)

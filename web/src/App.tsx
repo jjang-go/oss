@@ -6,6 +6,7 @@ import {
   Folder,
   Globe,
   HardDrive,
+  Layers,
   RefreshCw,
   Trash2,
   Upload,
@@ -14,6 +15,7 @@ import {
   createApiClient,
   type JobInfo,
   type ListPage,
+  type MultipartUploadInfo,
   type ObjectInfo,
   type ProfileSummary,
 } from "@/api/client";
@@ -53,7 +55,20 @@ export function App() {
   const [showMigrate, setShowMigrate] = useState<boolean>(false);
   const [migDst, setMigDst] = useState<string>("");
   const [migStrategy, setMigStrategy] = useState<string>("auto");
+  const [migMetaMode, setMigMetaMode] = useState<"best-effort" | "strict" | "skip">("best-effort");
+  const [migIncludePrefixes, setMigIncludePrefixes] = useState<string>("");
+  const [migIncludeSuffixes, setMigIncludeSuffixes] = useState<string>("");
+  const [migIncludeGlobs, setMigIncludeGlobs] = useState<string>("");
   const [migDryRun, setMigDryRun] = useState<boolean>(true);
+  const [metaContentType, setMetaContentType] = useState<string>("");
+  const [metaCacheControl, setMetaCacheControl] = useState<string>("");
+  const [metaEncoding, setMetaEncoding] = useState<string>("");
+  const [metaLanguage, setMetaLanguage] = useState<string>("");
+  const [metaUserText, setMetaUserText] = useState<string>("");
+  const [metaNotice, setMetaNotice] = useState<string>("");
+  const [showMultiparts, setShowMultiparts] = useState<boolean>(false);
+  const [multiparts, setMultiparts] = useState<MultipartUploadInfo[]>([]);
+  const [multipartNotice, setMultipartNotice] = useState<string>("");
   const [dragging, setDragging] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -138,6 +153,107 @@ export function App() {
     }
   };
 
+  const syncMetaForm = (info: ObjectInfo | null) => {
+    setMetaContentType(info?.contentType ?? "");
+    setMetaCacheControl(info?.cacheControl ?? "");
+    setMetaEncoding(info?.contentEncoding ?? "");
+    setMetaLanguage(info?.contentLanguage ?? "");
+    const entries = Object.entries(info?.metadata ?? {})
+      .filter(([k]) => k !== "oss-sha256" && !k.startsWith("oss-internal-"))
+      .sort(([a], [b]) => a.localeCompare(b));
+    setMetaUserText(entries.map(([k, v]) => `${k}=${v}`).join("\n"));
+    setMetaNotice("");
+  };
+
+  const handleSelectObject = async (obj: ObjectInfo) => {
+    setSelectedObj(obj);
+    syncMetaForm(obj);
+    if (!selectedProfile) return;
+    try {
+      const full = await client.statObject(selectedProfile, obj.key);
+      setSelectedObj(full);
+      syncMetaForm(full);
+    } catch {
+      // 목록 응답으로 기본 정보를 유지한다.
+    }
+  };
+
+  const handleSaveMetadata = async () => {
+    if (!selectedProfile || !selectedObj) return;
+    try {
+      setError("");
+      setMetaNotice("");
+      const metadata: Record<string, string> = {};
+      for (const rawLine of metaUserText.split("\n")) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const eq = line.indexOf("=");
+        if (eq <= 0) continue;
+        const k = line.slice(0, eq).trim();
+        const v = line.slice(eq + 1);
+        if (k) metadata[k] = v;
+      }
+      const updated = await client.updateMetadata(selectedProfile, selectedObj.key, {
+        system: {
+          contentType: metaContentType.trim(),
+          cacheControl: metaCacheControl.trim(),
+          contentEncoding: metaEncoding.trim(),
+          contentLanguage: metaLanguage.trim(),
+        },
+        metadata,
+        replaceMetadata: true,
+      });
+      setSelectedObj(updated);
+      syncMetaForm(updated);
+      setMetaNotice(t(lang, "meta.saved"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const loadMultiparts = async () => {
+    if (!selectedProfile) return;
+    try {
+      setError("");
+      setMultipartNotice("");
+      const items = await client.listMultiparts(selectedProfile, prefix);
+      setMultiparts(items);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleAbortMultipart = async (key: string, uploadId: string) => {
+    if (!selectedProfile) return;
+    try {
+      setError("");
+      await client.abortMultipart(selectedProfile, key, uploadId);
+      await loadMultiparts();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleCleanMultiparts = async () => {
+    if (!selectedProfile) return;
+    try {
+      setError("");
+      const res = await client.cleanMultiparts(selectedProfile, prefix, 0);
+      setMultipartNotice(t(lang, "multiparts.cleaned", { count: String(res.aborted) }));
+      await loadMultiparts();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const splitCSV = (raw: string): string[] | undefined => {
+    const items = raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return items.length > 0 ? items : undefined;
+  };
+
   const handleStartMigration = async () => {
     if (!selectedProfile || !migDst) return;
     try {
@@ -148,10 +264,14 @@ export function App() {
         dstProfile: migDst,
         dstPrefix: prefix,
         strategy: migStrategy,
+        metadataMode: migMetaMode,
         dryRun: migDryRun,
         force: false,
         concurrency: 4,
         partSizeMB: 8,
+        includePrefixes: splitCSV(migIncludePrefixes),
+        includeSuffixes: splitCSV(migIncludeSuffixes),
+        include: splitCSV(migIncludeGlobs),
       });
       setShowMigrate(false);
     } catch (e) {
@@ -280,6 +400,17 @@ export function App() {
                     </Button>
                   </>
                 )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setShowMultiparts(true);
+                    void loadMultiparts();
+                  }}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  {t(lang, "toolbar.multiparts")}
+                </Button>
                 <Button size="sm" variant="secondary" onClick={() => setShowMigrate(true)}>
                   <ArrowRightLeft className="h-3.5 w-3.5" />
                   {t(lang, "toolbar.migrate")}
@@ -331,7 +462,7 @@ export function App() {
                       className={`cursor-pointer hover:bg-slate-800/60 ${
                         selectedObj?.key === o.key ? "bg-sky-500/10" : ""
                       }`}
-                      onClick={() => setSelectedObj(o)}
+                      onClick={() => void handleSelectObject(o)}
                     >
                       <td className="px-3 py-2 font-mono">{o.key.slice(prefix.length)}</td>
                       <td className="px-3 py-2 text-slate-400">{formatBytes(o.size)}</td>
@@ -385,28 +516,90 @@ export function App() {
               {!selectedObj ? (
                 <p className="text-slate-500">{t(lang, "detail.empty")}</p>
               ) : (
-                <dl className="space-y-1.5 font-mono">
-                  <div>
-                    <dt className="text-slate-500">Key</dt>
-                    <dd className="break-all text-slate-200">{selectedObj.key}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-slate-500">Size</dt>
-                    <dd>{formatBytes(selectedObj.size)}</dd>
-                  </div>
-                  {selectedObj.etag && (
+                <div className="space-y-3">
+                  <dl className="space-y-1.5 font-mono">
                     <div>
-                      <dt className="text-slate-500">ETag</dt>
-                      <dd className="break-all">{selectedObj.etag}</dd>
+                      <dt className="text-slate-500">Key</dt>
+                      <dd className="break-all text-slate-200">{selectedObj.key}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Size</dt>
+                      <dd>{formatBytes(selectedObj.size)}</dd>
+                    </div>
+                    {selectedObj.etag && (
+                      <div>
+                        <dt className="text-slate-500">ETag</dt>
+                        <dd className="break-all">{selectedObj.etag}</dd>
+                      </div>
+                    )}
+                    {selectedObj.checksums?.sha256 && (
+                      <div>
+                        <dt className="text-slate-500">SHA-256</dt>
+                        <dd className="break-all">{selectedObj.checksums.sha256}</dd>
+                      </div>
+                    )}
+                  </dl>
+
+                  {/* 1계층: 시스템 메타데이터 */}
+                  <div className="space-y-1.5 border-t border-slate-800 pt-2">
+                    <p className="font-semibold text-slate-300">{t(lang, "meta.system")}</p>
+                    <Input
+                      className="h-7 text-xs"
+                      placeholder={t(lang, "meta.content_type")}
+                      value={metaContentType}
+                      onChange={(e) => setMetaContentType(e.target.value)}
+                    />
+                    <Input
+                      className="h-7 text-xs"
+                      placeholder={t(lang, "meta.cache_control")}
+                      value={metaCacheControl}
+                      onChange={(e) => setMetaCacheControl(e.target.value)}
+                    />
+                    <Input
+                      className="h-7 text-xs"
+                      placeholder={t(lang, "meta.content_encoding")}
+                      value={metaEncoding}
+                      onChange={(e) => setMetaEncoding(e.target.value)}
+                    />
+                    <Input
+                      className="h-7 text-xs"
+                      placeholder={t(lang, "meta.content_language")}
+                      value={metaLanguage}
+                      onChange={(e) => setMetaLanguage(e.target.value)}
+                    />
+                  </div>
+
+                  {/* 2계층: 읽기 전용 운영 메타데이터 */}
+                  {(selectedObj.storageClass || selectedObj.versionId || selectedObj.encryption) && (
+                    <div className="space-y-1 border-t border-slate-800 pt-2 font-mono">
+                      <p className="font-sans font-semibold text-slate-300">{t(lang, "meta.operational")}</p>
+                      {selectedObj.storageClass && <div>class: {selectedObj.storageClass}</div>}
+                      {selectedObj.versionId && <div className="break-all">version: {selectedObj.versionId}</div>}
+                      {selectedObj.encryption && <div>encryption: {selectedObj.encryption}</div>}
                     </div>
                   )}
-                  {selectedObj.checksums?.sha256 && (
-                    <div>
-                      <dt className="text-slate-500">SHA-256</dt>
-                      <dd className="break-all">{selectedObj.checksums.sha256}</dd>
+
+                  {/* 3계층: 사용자 지정 메타데이터 */}
+                  <div className="space-y-1.5 border-t border-slate-800 pt-2">
+                    <p className="font-semibold text-slate-300">{t(lang, "meta.user")}</p>
+                    <textarea
+                      className="min-h-16 w-full rounded-md border border-slate-700 bg-slate-950 p-2 font-mono text-[11px] text-slate-200"
+                      placeholder={t(lang, "meta.user_placeholder")}
+                      value={metaUserText}
+                      onChange={(e) => setMetaUserText(e.target.value)}
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      {metaNotice ? (
+                        <span className="text-[11px] text-emerald-400">{metaNotice}</span>
+                      ) : (
+                        <span />
+                      )}
+                      <Button size="sm" onClick={() => void handleSaveMetadata()}>
+                        {t(lang, "meta.save")}
+                      </Button>
                     </div>
-                  )}
-                </dl>
+                  </div>
+                </div>
               )}
             </CardContent>
           </Card>
@@ -500,8 +693,45 @@ export function App() {
                 >
                   <option value="auto">auto</option>
                   <option value="server-side">server-side</option>
+                  <option value="url-pull">url-pull</option>
                   <option value="stream">stream</option>
                 </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">{t(lang, "migrate.metadata_mode")}</label>
+                <select
+                  className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm"
+                  value={migMetaMode}
+                  onChange={(e) => setMigMetaMode(e.target.value as "best-effort" | "strict" | "skip")}
+                >
+                  <option value="best-effort">best-effort</option>
+                  <option value="strict">strict</option>
+                  <option value="skip">skip</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">{t(lang, "migrate.include_prefixes")}</label>
+                <Input
+                  placeholder="logs/, backup/"
+                  value={migIncludePrefixes}
+                  onChange={(e) => setMigIncludePrefixes(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">{t(lang, "migrate.include_suffixes")}</label>
+                <Input
+                  placeholder=".parquet, .json"
+                  value={migIncludeSuffixes}
+                  onChange={(e) => setMigIncludeSuffixes(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">{t(lang, "migrate.include_globs")}</label>
+                <Input
+                  placeholder="**/*.csv"
+                  value={migIncludeGlobs}
+                  onChange={(e) => setMigIncludeGlobs(e.target.value)}
+                />
               </div>
               <label className="flex items-center gap-2 text-slate-300">
                 <input
@@ -517,6 +747,61 @@ export function App() {
                 </Button>
                 <Button onClick={() => void handleStartMigration()}>
                   {t(lang, "migrate.start")}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* 미완료 멀티파트 업로드 모달 */}
+      {showMultiparts && (
+        <div className="fixed inset-0 flex items-center justify-center bg-black/60 p-4">
+          <Card className="w-full max-w-lg">
+            <CardHeader>
+              <CardTitle>{t(lang, "multiparts.title")}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs">
+              {multipartNotice && (
+                <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-emerald-300">
+                  {multipartNotice}
+                </div>
+              )}
+              {multiparts.length === 0 ? (
+                <p className="py-4 text-center text-slate-500">{t(lang, "multiparts.empty")}</p>
+              ) : (
+                <div className="max-h-64 space-y-2 overflow-y-auto">
+                  {multiparts.map((u) => (
+                    <div
+                      key={`${u.key}:${u.uploadId}`}
+                      className="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-950/60 p-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-slate-200">{u.key}</div>
+                        <div className="truncate font-mono text-[10px] text-slate-500">{u.uploadId}</div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => void handleAbortMultipart(u.key, u.uploadId)}
+                      >
+                        {t(lang, "multiparts.abort")}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="outline" onClick={() => void loadMultiparts()}>
+                  {t(lang, "toolbar.refresh")}
+                </Button>
+                {multiparts.length > 0 && (
+                  <Button variant="destructive" onClick={() => void handleCleanMultiparts()}>
+                    {t(lang, "multiparts.clean_all")}
+                  </Button>
+                )}
+                <Button variant="secondary" onClick={() => setShowMultiparts(false)}>
+                  {t(lang, "common.close")}
                 </Button>
               </div>
             </CardContent>

@@ -32,7 +32,7 @@
 | **Phase 11** | 완료 | 블록·파트 델타 업로드 (단독 PR) | `DeltaUploader` 선택 인터페이스 (Azure 블록 델타, S3 `UploadPartCopy`, GCS Append `Compose`), `oss cp/sync --delta` | [phase11-delta-upload.md](./specs/phase11-delta-upload.md) |
 | **Phase 12** | 완료 | 가변 청크(CDC/FastCDC) 델타 업로드 (단독 PR) | Normalized FastCDC, 청크 인덱스 v2, 오프셋 비의존 블록/파트 재사용, `--chunking cdc` | [phase12-cdc-delta.md](./specs/phase12-cdc-delta.md) |
 | **Phase 13** | 완료 | 인증·설정 보안 강화 (단독 PR) | 평문 `secret_key`/`session_token` 차단, CSP 네이티브 기본값 일원화, `oss auth check --all/--strict` | [phase13-auth-hardening.md](./specs/phase13-auth-hardening.md) |
-| **Phase 14** | 계획 | 웹·데스크톱·TUI 기능 연동 (단독 PR) | 필터·메타데이터 편집·멀티파트 정리·Resume·Delta UI/API 노출 | [phase14-ui-integration.md](./specs/phase14-ui-integration.md) |
+| **Phase 14** | 완료 | 웹·데스크톱·TUI 기능 연동 (단독 PR) | 필터·메타데이터 편집·멀티파트 정리·`metadataMode` UI/API 노출 | [phase14-ui-integration.md](./specs/phase14-ui-integration.md) |
 | **Phase 15** | 계획 | 추가 매니지드 마이그레이션 어댑터 (단독 PR) | AWS DataSync, Cloudflare R2 Super Slurper, Azure Storage Mover 어댑터 | [phase15-managed-adapters.md](./specs/phase15-managed-adapters.md) |
 | **Phase 16** | 계획 | 실 클라우드 계정 E2E 검증 키트 (단독 PR) | AWS S3 / Azure Blob / GCP GCS 실계정 검증 체크리스트 및 E2E 하네스 | [phase16-cloud-e2e.md](./specs/phase16-cloud-e2e.md) |
 

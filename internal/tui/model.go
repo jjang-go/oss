@@ -5,6 +5,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,6 +40,12 @@ type deletedMsg struct {
 	err error
 }
 
+type statLoadedMsg struct {
+	key  string
+	info ossfs.ObjectInfo
+	err  error
+}
+
 // Model은 Bubbletea tea.Model 구현체다.
 type Model struct {
 	profiles   []ProfileEntry
@@ -51,6 +58,7 @@ type Model struct {
 	filterText string
 	confirmDel bool
 	delTarget  listItem
+	detailInfo *ossfs.ObjectInfo
 	status     string
 	activity   []string
 	loc        *i18n.Localizer
@@ -157,6 +165,19 @@ func (m Model) deleteCmd(key string) tea.Cmd {
 	}
 }
 
+func (m Model) statCmd(key string) tea.Cmd {
+	prof, ok := m.currentProfile()
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		info, err := prof.Store.Stat(ctx, key)
+		return statLoadedMsg{key: key, info: info, err: err}
+	}
+}
+
 func (m *Model) applyFilter() {
 	query := strings.ToLower(strings.TrimSpace(m.filterText))
 	if query == "" {
@@ -229,10 +250,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pushActivity("ERR: " + msg.err.Error())
 			return m, nil
 		}
+		if m.detailInfo != nil && m.detailInfo.Key == msg.key {
+			m.detailInfo = nil
+		}
 		m.status = m.loc.T("tui.status.deleted", map[string]any{"Key": msg.key})
 		m.pushActivity(m.status)
 		m.loading = true
 		return m, m.loadCmd()
+
+	case statLoadedMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			m.pushActivity("ERR: " + msg.err.Error())
+			return m, nil
+		}
+		info := msg.info
+		m.detailInfo = &info
+		m.status = m.loc.T("tui.status.inspected", map[string]any{"Key": msg.key})
+		m.pushActivity(m.status)
+		return m, nil
 
 	case tea.KeyMsg:
 		// 삭제 확인 모달 처리
@@ -325,6 +361,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.loadCmd()
 			}
 			return m, nil
+		case "i":
+			if m.cursor >= 0 && m.cursor < len(m.filtered) && !m.filtered[m.cursor].isDir {
+				return m, m.statCmd(m.filtered[m.cursor].key)
+			}
+			return m, nil
 		case "d":
 			if m.cursor >= 0 && m.cursor < len(m.filtered) && !m.filtered[m.cursor].isDir {
 				m.confirmDel = true
@@ -396,6 +437,9 @@ func (m Model) View() string {
 			detailLines = append(detailLines, fmt.Sprintf("%s: DIR", m.loc.T("cli.stat.type")))
 		} else {
 			info := sel.info
+			if m.detailInfo != nil && m.detailInfo.Key == sel.key {
+				info = *m.detailInfo
+			}
 			detailLines = append(detailLines,
 				fmt.Sprintf("%s: %s", m.loc.T("cli.stat.key"), info.Key),
 				fmt.Sprintf("%s: %s (%d B)", m.loc.T("cli.stat.size"), formatBytes(info.Size), info.Size),
@@ -414,6 +458,61 @@ func (m Model) View() string {
 			}
 			if info.MultipartPartCount > 1 {
 				detailLines = append(detailLines, fmt.Sprintf("%s: %d", m.loc.T("cli.stat.parts"), info.MultipartPartCount))
+			}
+
+			// 1계층: HTTP 표준 시스템 메타데이터
+			var sysLines []string
+			if info.ContentType != "" {
+				sysLines = append(sysLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.type"), info.ContentType))
+			}
+			if info.CacheControl != "" {
+				sysLines = append(sysLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.cache_control"), info.CacheControl))
+			}
+			if info.ContentEncoding != "" {
+				sysLines = append(sysLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.content_encoding"), info.ContentEncoding))
+			}
+			if info.ContentDisposition != "" {
+				sysLines = append(sysLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.content_disposition"), info.ContentDisposition))
+			}
+			if info.ContentLanguage != "" {
+				sysLines = append(sysLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.content_language"), info.ContentLanguage))
+			}
+			if info.Expires != nil {
+				sysLines = append(sysLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.expires"), info.Expires.UTC().Format(time.RFC3339)))
+			}
+			if len(sysLines) > 0 {
+				detailLines = append(detailLines, "", "["+m.loc.T("cli.meta.section_system")+"]")
+				detailLines = append(detailLines, sysLines...)
+			}
+
+			// 2계층: 읽기 전용 운영 메타데이터
+			var opLines []string
+			if info.StorageClass != "" {
+				opLines = append(opLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.storage_class"), info.StorageClass))
+			}
+			if info.VersionID != "" {
+				opLines = append(opLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.version_id"), info.VersionID))
+			}
+			if info.Encryption != "" {
+				opLines = append(opLines, fmt.Sprintf("  %s: %s", m.loc.T("cli.stat.encryption"), info.Encryption))
+			}
+			if len(opLines) > 0 {
+				detailLines = append(detailLines, "", "["+m.loc.T("cli.meta.section_operational")+"]")
+				detailLines = append(detailLines, opLines...)
+			}
+
+			// 3계층: 사용자 지정 메타데이터 (내부 예약 키 제외)
+			userMeta := ossfs.FilterUserMetadata(info.Metadata)
+			if len(userMeta) > 0 {
+				keys := make([]string, 0, len(userMeta))
+				for k := range userMeta {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				detailLines = append(detailLines, "", "["+m.loc.T("cli.meta.section_user")+"]")
+				for _, k := range keys {
+					detailLines = append(detailLines, fmt.Sprintf("  %s=%s", k, userMeta[k]))
+				}
 			}
 		}
 	}

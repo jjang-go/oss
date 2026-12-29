@@ -46,4 +46,24 @@ func TestDesktopAppBindings(t *testing.T) {
 	if langs := a.SupportedLanguages(); len(langs) < 2 {
 		t.Fatalf("expected at least en and ko, got %v", langs)
 	}
+	updated, err := a.UpdateObjectMetadata("dev", "docs/readme.txt", ossfs.MetadataUpdateOptions{
+		System:   ossfs.SystemMetadata{CacheControl: "max-age=120"},
+		Metadata: map[string]string{"author": "oss"},
+	})
+	if err != nil || updated.CacheControl != "max-age=120" || updated.Metadata["author"] != "oss" {
+		t.Fatalf("UpdateObjectMetadata failed: updated=%+v err=%v", updated, err)
+	}
+	id1, _ := mem.CreateMultipart(context.Background(), "tmp/u1.bin", ossfs.MultipartInitOptions{})
+	_, _ = mem.CreateMultipart(context.Background(), "tmp/u2.bin", ossfs.MultipartInitOptions{})
+	uploads, err := a.ListMultipartUploads("dev", "tmp/")
+	if err != nil || len(uploads) != 2 {
+		t.Fatalf("ListMultipartUploads failed: uploads=%+v err=%v", uploads, err)
+	}
+	if err := a.AbortMultipartUpload("dev", "tmp/u1.bin", id1); err != nil {
+		t.Fatalf("AbortMultipartUpload failed: %v", err)
+	}
+	cleaned, err := a.CleanMultipartUploads("dev", "tmp/", 0)
+	if err != nil || cleaned.Aborted != 1 {
+		t.Fatalf("CleanMultipartUploads failed: cleaned=%+v err=%v", cleaned, err)
+	}
 }

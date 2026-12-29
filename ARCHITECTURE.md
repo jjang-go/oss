@@ -54,7 +54,7 @@ Google Cloud Storage Transfer Service(STS)를 `ManagedBatchProvider`(`DirectionP
 
 ### `internal/tui`
 
-Bubbletea + Lipgloss 기반 대화형 탐색기다. 런타임 언어 전환(`L` 키)과 안전한 삭제 확인, CJK 전각 문자 폭 정렬을 지원한다. 핵심 이름: `Model`, `ProfileEntry`, `NewModel`.
+Bubbletea + Lipgloss 기반 대화형 탐색기다. 런타임 언어 전환(`L` 키), 인플레이스 상세 조회(`i` 키, 3계층 메타데이터 표시), 안전한 삭제 확인, CJK 전각 문자 폭 정렬을 지원한다. 핵심 이름: `Model`, `ProfileEntry`, `NewModel`.
 
 ### `cmd/oss`
 
@@ -62,11 +62,11 @@ Cobra 기반 CLI 진입점과 서브커맨드(`auth`, `profile`, `ls`, `stat`, `
 
 ### `internal/app`
 
-Echo v5 HTTP 서버와 Wails 데스크톱 앱이 공유하는 프레임워크 비의존 애플리케이션 서비스 계층이다. 프로파일 요약(비밀값 제외), 객체 CRUD, 메타데이터 갱신(`UpdateObjectMetadata`), 스트리밍 다운로드, 비동기 마이그레이션 작업 허브, 실시간 이벤트 구독을 제공한다. 핵심 이름: `Service`, `ProfileSummary`, `MigrateRequest`, `JobInfo`, `JobEvent`, `NewService`.
+Echo v5 HTTP 서버와 Wails 데스크톱 앱이 공유하는 프레임워크 비의존 애플리케이션 서비스 계층이다. 프로파일 요약(비밀값 제외), 객체 CRUD, 메타데이터 갱신(`UpdateObjectMetadata`), 미완료 멀티파트 조회·중단·일괄 정리(`ListMultipartUploads`, `AbortMultipartUpload`, `CleanMultipartUploads`), 스트리밍 다운로드, 비동기 마이그레이션 작업 허브, 실시간 이벤트 구독을 제공한다. 핵심 이름: `Service`, `ProfileSummary`, `MultipartCleanResult`, `MigrateRequest`, `JobInfo`, `JobEvent`, `NewService`.
 
 ### `internal/server`
 
-Echo v5(`github.com/labstack/echo/v5`) 기반 REST API, 스트리밍 업로드/다운로드, SSE(`/api/events`), 상수 시간 Bearer 토큰 인증, CORS, 정적 SPA 서빙을 제공한다. 핵심 이름: `New`, `Config`.
+Echo v5(`github.com/labstack/echo/v5`) 기반 REST API(메타데이터 `PATCH`, 미완료 멀티파트 조회/중단/정리, 필터·`metadataMode` 마이그레이션 포함), 스트리밍 업로드/다운로드, SSE(`/api/events`), 상수 시간 Bearer 토큰 인증, CORS, 정적 SPA 서빙을 제공한다. 핵심 이름: `New`, `Config`.
 
 ### `cmd/oss-server`
 

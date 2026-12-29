@@ -150,3 +150,116 @@ func TestServerAuthCRUDAndSSE(t *testing.T) {
 		t.Fatalf("did not receive job_completed event over SSE")
 	}
 }
+
+func TestServerMetadataMultipartAndFilteredMigration(t *testing.T) {
+	srcMem := memory.New(0)
+	dstMem := memory.New(0)
+	cfg := &config.AppConfig{
+		DefaultProfile: "src",
+		Profiles: map[string]config.ProfileConfig{
+			"src": {Driver: "s3", Bucket: "b-src", Endpoint: "http://src"},
+			"dst": {Driver: "s3-compat", Bucket: "b-dst", Endpoint: "http://dst"},
+		},
+	}
+	svc := app.NewService(app.ServiceOptions{
+		SecretStore:  secret.NewMemoryStore(),
+		ConfigLoader: func(_ string) (*config.AppConfig, error) { return cfg, nil },
+		StoreOpener: func(_ context.Context, prof config.ProfileConfig) (ossfs.Store, error) {
+			if prof.Bucket == "b-src" {
+				return srcMem, nil
+			}
+			return dstMem, nil
+		},
+	})
+
+	const token = "test-api-token"
+	ts := httptest.NewServer(server.New(svc, server.Config{Token: token}))
+	defer ts.Close()
+
+	ctx := context.Background()
+	_, _ = srcMem.Put(ctx, "data/item.json", bytes.NewReader([]byte(`{}`)), ossfs.PutOptions{
+		ContentType: "application/json",
+		Metadata:    map[string]string{"env": "dev", "old": "yes"},
+	})
+	_, _ = srcMem.Put(ctx, "data/ignore.txt", bytes.NewReader([]byte("x")), ossfs.PutOptions{})
+
+	// PATCH /api/profiles/:profile/metadata
+	metaPayload, _ := json.Marshal(map[string]any{
+		"key":        "data/item.json",
+		"system":     map[string]any{"cacheControl": "no-cache"},
+		"metadata":   map[string]string{"env": "prod"},
+		"removeKeys": []string{"old"},
+	})
+	req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/profiles/src/metadata", bytes.NewReader(metaPayload))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("metadata PATCH failed: res=%v err=%v", res, err)
+	}
+	var updated ossfs.ObjectInfo
+	_ = json.NewDecoder(res.Body).Decode(&updated)
+	_ = res.Body.Close()
+	if updated.CacheControl != "no-cache" || updated.Metadata["env"] != "prod" || updated.Metadata["old"] != "" {
+		t.Fatalf("unexpected metadata response: %+v", updated)
+	}
+
+	// GET / DELETE / POST clean multiparts
+	id1, _ := srcMem.CreateMultipart(ctx, "tmp/a.bin", ossfs.MultipartInitOptions{})
+	_, _ = srcMem.CreateMultipart(ctx, "tmp/b.bin", ossfs.MultipartInitOptions{})
+
+	listReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/profiles/src/multiparts?prefix=tmp/", nil)
+	listReq.Header.Set("Authorization", "Bearer "+token)
+	res, err = http.DefaultClient.Do(listReq)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("multiparts GET failed: res=%v err=%v", res, err)
+	}
+	var list []ossfs.MultipartUploadInfo
+	_ = json.NewDecoder(res.Body).Decode(&list)
+	_ = res.Body.Close()
+	if len(list) != 2 {
+		t.Fatalf("expected 2 multiparts, got %d", len(list))
+	}
+
+	abortReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/profiles/src/multiparts?key=tmp/a.bin&uploadId="+id1, nil)
+	abortReq.Header.Set("Authorization", "Bearer "+token)
+	res, err = http.DefaultClient.Do(abortReq)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("multipart DELETE failed: res=%v err=%v", res, err)
+	}
+	_ = res.Body.Close()
+
+	cleanPayload, _ := json.Marshal(map[string]any{"prefix": "tmp/", "olderThanSeconds": 0})
+	cleanReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/profiles/src/multiparts/clean", bytes.NewReader(cleanPayload))
+	cleanReq.Header.Set("Authorization", "Bearer "+token)
+	cleanReq.Header.Set("Content-Type", "application/json")
+	res, err = http.DefaultClient.Do(cleanReq)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("multipart clean failed: res=%v err=%v", res, err)
+	}
+	var cleanRes app.MultipartCleanResult
+	_ = json.NewDecoder(res.Body).Decode(&cleanRes)
+	_ = res.Body.Close()
+	if cleanRes.Aborted != 1 {
+		t.Fatalf("expected 1 aborted upload, got %+v", cleanRes)
+	}
+
+	// POST /api/migrations with metadataMode + includeSuffixes
+	migPayload, _ := json.Marshal(app.MigrateRequest{
+		SrcProfile:      "src",
+		SrcPrefix:       "data/",
+		DstProfile:      "dst",
+		DstPrefix:       "out/",
+		Strategy:        "auto",
+		MetadataMode:    "best-effort",
+		IncludeSuffixes: []string{".json"},
+	})
+	migReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/migrations", bytes.NewReader(migPayload))
+	migReq.Header.Set("Authorization", "Bearer "+token)
+	migReq.Header.Set("Content-Type", "application/json")
+	res, err = http.DefaultClient.Do(migReq)
+	if err != nil || res.StatusCode != http.StatusAccepted {
+		t.Fatalf("filtered migration POST failed: res=%v err=%v", res, err)
+	}
+	_ = res.Body.Close()
+}
