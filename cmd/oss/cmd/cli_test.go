@@ -449,4 +449,32 @@ func TestDeltaCLI(t *testing.T) {
 	syncOut, err := run("--lang", "ko", "sync", dir, "remote:", "--delta", "--part-size", "1")
 	require.NoError(t, err)
 	assert.Contains(t, syncOut, "서버 재사용(델타): 3.0 MiB")
+
+	// --chunking cdc로 앞부분 137바이트 삽입 후 재사용 동작 확인
+	cdcPath := filepath.Join(dir, "cdc.bin")
+	cdcData := make([]byte, 8*1024*1024)
+	var x uint64 = 12345
+	for i := 0; i < len(cdcData); i += 8 {
+		x += 0x9e3779b97f4a7c15
+		z := (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+		z = z ^ (z >> 31)
+		cdcData[i] = byte(z)
+		cdcData[i+1] = byte(z >> 8)
+		cdcData[i+2] = byte(z >> 16)
+		cdcData[i+3] = byte(z >> 24)
+		cdcData[i+4] = byte(z >> 32)
+		cdcData[i+5] = byte(z >> 40)
+		cdcData[i+6] = byte(z >> 48)
+		cdcData[i+7] = byte(z >> 56)
+	}
+	require.NoError(t, os.WriteFile(cdcPath, cdcData, 0o644))
+	_, err = run("cp", cdcPath, "remote:cdc.bin", "--chunking", "cdc")
+	require.NoError(t, err)
+
+	cdcMod := append(bytes.Repeat([]byte{0x77}, 137), cdcData...)
+	require.NoError(t, os.WriteFile(cdcPath, cdcMod, 0o644))
+	cdcOut, err := run("--json", "cp", cdcPath, "remote:cdc.bin", "--chunking", "cdc")
+	require.NoError(t, err)
+	assert.Contains(t, cdcOut, `"reason": "delta"`)
 }

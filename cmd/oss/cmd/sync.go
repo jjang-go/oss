@@ -15,6 +15,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 		force           bool
 		resume          bool
 		delta           bool
+		chunking        string
 		strategy        string
 		concurrency     int
 		partSize        int64
@@ -44,6 +45,13 @@ func newSyncCmd(opts *Options) *cobra.Command {
 			strat, err := ossfs.ParseCompareStrategy(strategy)
 			if err != nil {
 				return err
+			}
+			chunkMode, err := ossfs.ParseChunkingMode(chunking)
+			if err != nil {
+				return err
+			}
+			if chunkMode == ossfs.ChunkingCDC {
+				delta = true
 			}
 
 			store, prof, _, loc, err := opts.openStore(cmd.Context())
@@ -82,6 +90,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 				Force:       force,
 				Resume:      resume,
 				Delta:       delta,
+				Chunking:    chunkMode,
 				Filter: ossfs.Filter{
 					Include:         includes,
 					Exclude:         excludes,
@@ -128,6 +137,7 @@ func newSyncCmd(opts *Options) *cobra.Command {
 	syncCmd.Flags().BoolVar(&force, "force", false, "Skip comparison and force transfer of all files")
 	syncCmd.Flags().BoolVar(&resume, "resume", false, "Resume interrupted downloads (.oss.part) and multipart uploads")
 	syncCmd.Flags().BoolVar(&delta, "delta", false, "Upload only changed blocks/parts using server-side reassembly when supported")
+	syncCmd.Flags().StringVar(&chunking, "chunking", string(ossfs.ChunkingFixed), "Delta chunking mode (fixed, cdc; cdc auto-enables --delta)")
 	syncCmd.Flags().StringVar(&strategy, "strategy", "auto", "Comparison strategy (auto, etag, size-mtime)")
 	syncCmd.Flags().IntVar(&concurrency, "concurrency", 0, "Parallel worker count (default: profile or 4)")
 	syncCmd.Flags().Int64Var(&partSize, "part-size", 8, "Multipart chunk size (MiB)")

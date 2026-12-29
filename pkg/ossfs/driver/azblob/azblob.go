@@ -434,7 +434,15 @@ func (s *Store) PutDelta(ctx context.Context, key string, r io.ReadSeeker, size 
 		partSize = 4 * 1024 * 1024
 	}
 
-	fullSHA, _, chunks, err := ossfs.ComputeReadSeekerChunks(r, size, partSize)
+	var (
+		fullSHA string
+		chunks  []ossfs.ChunkHash
+	)
+	if opts.Chunking == ossfs.ChunkingCDC {
+		fullSHA, _, chunks, err = ossfs.ComputeCDCChunks(r, size, opts.CDC.Normalize(0))
+	} else {
+		fullSHA, _, chunks, err = ossfs.ComputeReadSeekerChunks(r, size, partSize)
+	}
 	if err != nil {
 		return ossfs.DeltaUploadResult{}, err
 	}
