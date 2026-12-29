@@ -17,6 +17,7 @@ import (
 	"github.com/jjang-go/oss/internal/mount"
 	"github.com/jjang-go/oss/internal/secret"
 	"github.com/jjang-go/oss/pkg/ossfs"
+	_ "github.com/jjang-go/oss/pkg/ossfs/driver/azblob"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/memory"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/s3"
 )

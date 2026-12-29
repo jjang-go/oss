@@ -99,6 +99,13 @@ func (AutoStrategy) ShouldTransfer(local LocalFileMeta, remote ObjectInfo) Compa
 			return CompareResult{Decision: DecisionTransfer, Reason: ReasonSHA256Mismatch}
 		}
 
+		if remote.Checksums.MD5 != "" && local.Digests.MD5 != "" {
+			if strings.EqualFold(remote.Checksums.MD5, local.Digests.MD5) {
+				return CompareResult{Decision: DecisionSkip, Reason: ReasonETagMatch}
+			}
+			return CompareResult{Decision: DecisionTransfer, Reason: ReasonETagMismatch}
+		}
+
 		etag := CleanETag(remote.ETag)
 		if IsSinglePartMD5ETag(etag) {
 			if etag == local.Digests.MD5 {

@@ -18,6 +18,7 @@ import (
 	"github.com/jjang-go/oss/internal/app"
 	"github.com/jjang-go/oss/internal/logging"
 	"github.com/jjang-go/oss/internal/server"
+	_ "github.com/jjang-go/oss/pkg/ossfs/driver/azblob"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/memory"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/s3"
 )

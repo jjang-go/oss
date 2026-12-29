@@ -24,6 +24,15 @@ services:
     volumes:
       - rustfs-data:/data
 
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    command: "azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --skipApiVersionCheck"
+    ports:
+      - "19200:10000"
+    volumes:
+      - azurite-data:/data
+
 volumes:
   minio-data:
   rustfs-data:
+  azurite-data:
