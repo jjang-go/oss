@@ -24,6 +24,8 @@ type ProfileConfig struct {
 	Endpoint               string `mapstructure:"endpoint" json:"endpoint,omitempty"`
 	AuthMode               string `mapstructure:"auth_mode" json:"authMode,omitempty"`
 	AWSProfile             string `mapstructure:"aws_profile" json:"awsProfile,omitempty"`
+	GCPProject             string `mapstructure:"gcp_project" json:"gcpProject,omitempty"`
+	CredentialsFile        string `mapstructure:"credentials_file" json:"credentialsFile,omitempty"`
 	AccessKey              string `mapstructure:"access_key" json:"accessKey,omitempty"`
 	SecretKey              string `mapstructure:"secret_key" json:"secretKey,omitempty"`
 	SessionToken           string `mapstructure:"session_token" json:"sessionToken,omitempty"`
@@ -121,6 +123,12 @@ func (p ProfileConfig) ToDriverConfig() ossfs.DriverConfig {
 	if p.DisableDefaultChecksum != nil {
 		cfg.DisableDefaultChecksum = *p.DisableDefaultChecksum
 		cfg.Extra["disableDefaultChecksum"] = *p.DisableDefaultChecksum
+	}
+	if p.GCPProject != "" {
+		cfg.Extra["gcpProject"] = p.GCPProject
+	}
+	if p.CredentialsFile != "" {
+		cfg.Extra["credentialsFile"] = p.CredentialsFile
 	}
 	return cfg
 }

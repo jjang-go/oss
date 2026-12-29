@@ -1,6 +1,6 @@
 # 기능 명세: Phase 7 Google Cloud Storage 드라이버
 
-- 상태: 계획
+- 상태: 완료
 - 작성일: 2026-12-29
 - 관련 이슈: 없음
 
@@ -59,7 +59,7 @@ AWS S3와 Azure Blob에 이어 Google Cloud Storage(GCS)를 단일 공용 인터
 ## 요구사항 (필수)
 
 - **FR-001**: `gcs` 드라이버는 공통 저장소, 서버사이드 복사, 사전 서명 URL(V4 Signed URL) 능력을 구현해야 한다.
-- **FR-002**: GCP Storage Transfer Service 어댑터는 Phase 5 배치 매니지드 프로바이더 계약을 구현하고 `DirectionPull`, Prefix/Glob, Manifest CSV 지원을 선언해야 한다.
+- **FR-002**: GCP Storage Transfer Service 어댑터는 Phase 5 배치 매니지드 프로바이더 계약을 구현하고 `DirectionPull`, Prefix, Manifest CSV 지원을 선언해야 한다(Glob 패턴은 STS 매니페스트 와일드카드 미지원 제약에 따라 엔진이 정확한 상대 경로 CSV 매니페스트로 변환해 전달).
 - **FR-003**: GCS 인증은 Application Default Credentials(`native`), 서비스 계정 키 파일 경로/환경 변수/OS 키체인 참조를 지원해야 한다.
 - **FR-004**: `pkg/ossfs` 루트 패키지의 표준 라이브러리 단독 의존성을 유지해야 한다.
 - **FR-005**: `fake-gcs-server` Docker 에뮬레이터 기반 통합 테스트를 제공해야 한다.

@@ -15,7 +15,10 @@ import (
 
 	"github.com/jjang-go/oss/internal/app"
 	"github.com/jjang-go/oss/internal/logging"
+	"github.com/jjang-go/oss/internal/migrate"
+	"github.com/jjang-go/oss/internal/migrate/sts"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/azblob"
+	_ "github.com/jjang-go/oss/pkg/ossfs/driver/gcs"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/memory"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/s3"
 )
@@ -35,6 +38,7 @@ func main() {
 		log.Fatal(err)
 	}
 
+	migrate.RegisterManagedBatchProvider(sts.NewProvider(sts.Config{}))
 	svc := app.NewService(app.ServiceOptions{Logger: zl})
 	var desktopApp *App
 	desktopApp = NewApp(svc, func(event string, data any) {
