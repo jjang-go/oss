@@ -6,7 +6,7 @@
 
 ## 목적과 주요 기능
 
-현재 **Phase 1 (MVP) 및 Phase 2** 범위가 구현되어 있다.
+현재 **Phase 1 ~ Phase 3** 범위가 구현되어 있다.
 
 - **독립 공용 패키지(`pkg/ossfs`)**: CLI·웹·GUI·로거 의존성이 없는 순수 Go 표준 라이브러리 패키지로 `Store`, `Logger`, 선택 기능(`ServerSideCopier`, `BatchDeleter`, `Presigner`) + `AsCapability`, Go 표준 `io/fs.FS` 어댑터(`AsIOFS`), 레지스트리, 미들웨어(`WithLogging`, `WithRetry`, `WithProgress`)를 제공한다.
 - **영문 로그(`uber-go/zap`) 및 다국어(i18n)**: 런타임 오류와 로그는 영어로 통일하며, 기본 표시 언어는 영어(`en`)다. `--lang ko`(또는 `OSS_LANG`, 설정 파일 `language`)로 한국어 전환이 가능하며, 새 언어는 `internal/i18n/locales/<lang>.json` 파일만 추가해 확장할 수 있다.
@@ -17,9 +17,10 @@
 - **Bubbletea TUI(`internal/tui`)**: `oss tui`로 키보드 탐색, 필터링, 프로파일 전환(`p`), 안전한 삭제 확인(`d`), 런타임 언어 전환(`L`: `en` ↔ `ko`)을 지원한다.
 - **Cobra + Viper CLI(`cmd/oss`)**: YAML 설정 파일과 `OSS_*` 환경 변수 프로파일 관리(비밀키 마스킹), 조회, 복사, 삭제, 증분 동기화, 마이그레이션, TUI 실행을 제공한다.
 
+- **웹 UI & Wails 데스크톱 앱(`internal/app`, `internal/server`, `cmd/oss-server`, `web/`, `desktop/`)**: Echo v5 REST + SSE 서버(기본 로컬 Bearer 토큰 인증)와 React + Tailwind CSS v4 + shadcn/ui 공용 프론트엔드, Wails 바인딩으로 웹과 데스크톱이 동일 UI를 재사용한다.
+
 ### 예정 단계
 
-- **Phase 3**: Echo v5 REST + SSE 서버, React + Tailwind + shadcn/ui 웹 UI, Wails 데스크톱 앱([명세](./docs/specs/phase3-web-desktop.md))
 - **Phase 4**: OS 파일 탐색기 마운트([명세](./docs/specs/phase4-mount.md))
 
 ## 사전 요구사항
@@ -108,6 +109,14 @@ printf '%s' '<SECRET_KEY>' | ./bin/oss auth set-secret r2-prod
 
 # Bubbletea 대화형 TUI 탐색기 (L 키로 실행 중 en ↔ ko 전환)
 ./bin/oss tui
+
+# Echo v5 API 서버 + 웹 UI 빌드 실행
+make build-server
+cd web && npm install && npm run build && cd ..
+./bin/oss-server --web-dir web/dist
+
+# Wails 데스크톱 앱 빌드 (wails CLI 설치 필요)
+cd desktop && wails build -tags wails
 ```
 
 ### 3. `pkg/ossfs` 라이브러리 단독 사용 예시

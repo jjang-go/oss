@@ -1,7 +1,8 @@
 # 기능 명세: Phase 3 웹 UI 및 Wails 데스크톱 앱
 
-- 상태: 초안
+- 상태: 완료
 - 작성일: 2026-12-28
+- 마지막 점검: 2026-12-29
 - 관련 이슈: 없음
 
 ## 문제 (필수)
@@ -47,9 +48,9 @@ CLI와 TUI에 익숙하지 않은 사용자나 브라우저·데스크톱 환경
 - **FR-002**: 도메인 패키지와 `pkg/ossfs`는 Echo v5 타입(`*echo.Context`)을 임포트하지 않아야 한다.
 - **FR-003**: `web/`은 React, Tailwind CSS, shadcn/ui로 구성하고 데이터 계층을 인터페이스로 추상화해 HTTP와 Wails 바인딩 양쪽에서 동일 UI를 재사용할 수 있어야 한다.
 - **FR-004**: `desktop/`은 Wails를 사용해 `web/` 빌드 자산을 임베딩하고 로컬 OS 파일 선택 다이얼로그와 연동해야 한다.
-- **FR-005**: 원격 데몬 다중 클라이언트 연동을 위해 gRPC 또는 ConnectRPC 병행 노출 여부를 결정해야 한다. [확인 필요: Echo v5 REST+SSE 단일로 유지할지, gRPC/ConnectRPC를 함께 열지]
-- **FR-006**: `oss-server` 원격 접근 시 인증 방식(로컬 전용 토큰, OIDC 등)을 결정해야 한다. [확인 필요: 기본 인증 모델]
-- **FR-007**: React 프론트엔드 번들러·패키지 매니저(예: Vite + pnpm)와 Node 버전을 확정해야 한다. [확인 필요: 빌드 도구 및 Node 버전 고정 기준]
+- **FR-005**: 기본 웹 통신은 Echo v5 REST + SSE로 단일화하고, gRPC/ConnectRPC 병행 노출은 후속 필요 시 검토한다.
+- **FR-006**: `oss-server`는 기본으로 `127.0.0.1:8080` 로컬 바인딩 + 기동 시 자동 생성 Bearer 토큰 인증(헤더 또는 SSE/다운로드용 `?token=`)을 사용한다. 원격 OIDC/SSO는 후속 확장으로 둔다.
+- **FR-007**: `web/`은 Vite 6 + React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui 스타일 컴포넌트로 구성하며 Node 24 / npm 환경에서 빌드한다.
 
 ## 성공 기준 (필수)
 
