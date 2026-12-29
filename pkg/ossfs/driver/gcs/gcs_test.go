@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -108,4 +109,38 @@ func TestGCSAuthModesAndV4SignedURL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, putURL, "X-Goog-Algorithm=GOOG4-RSA-SHA256")
 	assert.Contains(t, putURL, "uploads/new.bin")
+}
+
+func TestGCSAttrsToInfo3Tier(t *testing.T) {
+	sha := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	attrs := &storage.ObjectAttrs{
+		Name:               "docs/a.txt",
+		Size:               42,
+		ContentType:        "text/plain",
+		CacheControl:       "max-age=120",
+		ContentDisposition: "inline",
+		ContentEncoding:    "identity",
+		ContentLanguage:    "ko",
+		Generation:         123456789,
+		KMSKeyName:         "projects/p/locations/l/keyRings/r/cryptoKeys/k",
+		Metadata: map[string]string{
+			"App-Env":          "prod",
+			"Note":             ossfs.EncodeMetadataValue("한국어-메타"),
+			ossfs.MetaKeySHA256: sha,
+		},
+	}
+
+	info := attrsToInfo(attrs)
+	assert.Equal(t, "text/plain", info.ContentType)
+	assert.Equal(t, "max-age=120", info.CacheControl)
+	assert.Equal(t, "inline", info.ContentDisposition)
+	assert.Equal(t, "identity", info.ContentEncoding)
+	assert.Equal(t, "ko", info.ContentLanguage)
+	assert.Equal(t, "123456789", info.VersionID)
+	assert.Equal(t, "KMS:projects/p/locations/l/keyRings/r/cryptoKeys/k", info.Encryption)
+	assert.Equal(t, sha, info.Checksums.SHA256)
+	_, leaked := info.Metadata[ossfs.MetaKeySHA256]
+	assert.False(t, leaked)
+	assert.Equal(t, "prod", info.Metadata["app-env"])
+	assert.Equal(t, "한국어-메타", info.Metadata["note"])
 }

@@ -85,6 +85,7 @@ func NewRootCmd(opts *Options) *cobra.Command {
 		newProfileCmd(opts),
 		newLsCmd(opts),
 		newStatCmd(opts),
+		newMetaCmd(opts),
 		newCpCmd(opts),
 		newRmCmd(opts),
 		newSyncCmd(opts),

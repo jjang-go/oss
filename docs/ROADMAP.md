@@ -27,8 +27,9 @@
 | **Phase 6** | 완료 | Microsoft Azure Blob Storage 드라이버 및 `Put Blob/Block From URL` 무중계 연동 (단독 PR) | `pkg/ossfs/driver/azblob`, Azurite 통합 테스트 | [phase6-azure-blob.md](./specs/phase6-azure-blob.md) |
 | **Phase 7** | 완료 | Google Cloud Storage 드라이버 및 Storage Transfer Service 매니지드 Pull 어댑터 (단독 PR) | `pkg/ossfs/driver/gcs`, `internal/migrate/sts`, `fake-gcs-server` 통합 테스트 | [phase7-gcp-gcs.md](./specs/phase7-gcp-gcs.md) |
 | **Phase 8** | 완료 | `prefix`/`suffix`/`glob`/`keys` 공용 필터 및 `oss sync`·`oss migrate` 통합 (단독 PR) | `pkg/ossfs`(`Filter`, `CompiledFilter`), `sync`·`migrate` 서버사이드 List 최적화 및 `--delete` 범위 가드 | [phase8-unified-filter.md](./specs/phase8-unified-filter.md) |
-| **Phase 9** | 계획 | 대용량 단일 파일 바이트·파트 단위 이어받기 및 이어올리기 (단독 PR) | 다운로드 `.oss.part` Range Resume, 업로드 체크포인트(S3 `ListParts`·Azure `GetBlockList`·GCS 임시 파트) | [phase9-resumable-transfer.md](./specs/phase9-resumable-transfer.md) |
-| **Phase 10** | 계획 | 블록·파트 델타 업로드 (단독 PR) | `DeltaUploader` 선택 인터페이스 (Azure 블록 델타, S3 `UploadPartCopy`, GCS Append `Compose`) | [phase10-delta-upload.md](./specs/phase10-delta-upload.md) |
+| **Phase 9** | 완료 | 메타데이터 3계층·크로스 CSP 메타데이터 보존·`MetadataUpdater` (단독 PR) | `pkg/ossfs`(`SystemMetadata`, `MetadataMode`, `MetadataUpdater`), 4종 드라이버·`migrate`·`oss meta get/set` | [phase9-metadata.md](./specs/phase9-metadata.md) |
+| **Phase 10** | 계획 | 대용량 단일 파일 바이트·파트 단위 이어받기 및 이어올리기 (단독 PR) | 다운로드 `.oss.part` Range Resume, 업로드 체크포인트(S3 `ListParts`·Azure `GetBlockList`·GCS 임시 파트) | [phase10-resumable-transfer.md](./specs/phase10-resumable-transfer.md) |
+| **Phase 11** | 계획 | 블록·파트 델타 업로드 (단독 PR) | `DeltaUploader` 선택 인터페이스 (Azure 블록 델타, S3 `UploadPartCopy`, GCS Append `Compose`) | [phase11-delta-upload.md](./specs/phase11-delta-upload.md) |
 
 ## 의존 순서
 
@@ -43,8 +44,9 @@ Phase 2~4 완료
           └── Phase 6 (Azure Blob 드라이버 + URLCopier 단독 PR)
                  └── Phase 7 (GCP GCS 드라이버 + STS 어댑터 단독 PR)
                         └── Phase 8 (prefix/suffix/glob/keys 공용 필터 단독 PR)
-                               └── Phase 9 (대용량 Resume 이어받기·이어올리기 단독 PR)
-                                      └── Phase 10 (블록·파트 델타 업로드 단독 PR)
+                               └── Phase 9 (메타데이터 3계층·MetadataUpdater 단독 PR)
+                                      └── Phase 10 (대용량 Resume 이어받기·이어올리기 단독 PR)
+                                             └── Phase 11 (블록·파트 델타 업로드 단독 PR)
 ```
 
 Phase 5가 `MultipartUploader`, `URLCopier`, 목적지 Pull 우선 배치 매니페스트 규약을 확정해야 Phase 6(Azure)과 Phase 7(GCP)이 코어 수정 없이 각자 단독 PR로 붙을 수 있다.

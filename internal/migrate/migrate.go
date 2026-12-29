@@ -42,6 +42,7 @@ type Endpoint struct {
 type Options struct {
 	// StrategyName은 "auto", "server-side", "url-pull", "managed", "stream" 중 하나다.
 	StrategyName            string
+	MetadataMode            ossfs.MetadataMode
 	PartSize                int64
 	Concurrency             int
 	PartConcurrency         int
@@ -59,6 +60,9 @@ type Options struct {
 func (o *Options) normalize() {
 	if o.StrategyName == "" {
 		o.StrategyName = "auto"
+	}
+	if o.MetadataMode == "" {
+		o.MetadataMode = ossfs.MetadataModeBestEffort
 	}
 	if o.PartSize <= 0 {
 		o.PartSize = ossfs.DefaultPartSize
@@ -143,10 +147,22 @@ func (ServerSideCopyStrategy) CanHandle(src, dst Endpoint) bool {
 	return ok
 }
 
-func (ServerSideCopyStrategy) MigrateObject(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectInfo, dstKey string, _ Options) error {
+func (ServerSideCopyStrategy) MigrateObject(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectInfo, dstKey string, opts Options) error {
 	copier, ok := ossfs.AsServerSideCopier(dst.Store)
 	if !ok {
 		return fmt.Errorf("%w: destination store does not support ServerSideCopier", ossfs.ErrNotSupported)
+	}
+	mode := opts.MetadataMode
+	if mode == "" {
+		mode = ossfs.MetadataModeBestEffort
+	}
+	if mode == ossfs.MetadataModeSkip {
+		_, err := copier.Copy(ctx, obj.Key, dstKey, ossfs.CopyOptions{
+			SourceBucket:    src.Bucket,
+			ContentType:     obj.ContentType,
+			ReplaceMetadata: true,
+		})
+		return err
 	}
 	_, err := copier.Copy(ctx, obj.Key, dstKey, ossfs.CopyOptions{
 		SourceBucket: src.Bucket,

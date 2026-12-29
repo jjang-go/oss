@@ -446,3 +446,126 @@ func TestS3MultipartUploaderCapability(t *testing.T) {
 		t.Fatalf("expected AbortMultipart HTTP DELETE to reach server")
 	}
 }
+
+func TestS3Metadata3TierAndUpdateMetadata(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		headers = make(http.Header)
+		user    = map[string]string{}
+	)
+	body := []byte("hello-s3-meta")
+	shaSum := sha256.Sum256(body)
+	wantSHA := hex.EncodeToString(shaSum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodPut:
+			if r.Header.Get("X-Amz-Metadata-Directive") == "REPLACE" {
+				// Replace mode resets headers and user meta to incoming request.
+				headers = make(http.Header)
+				user = map[string]string{}
+			}
+			for _, h := range []string{"Content-Type", "Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Language", "Expires"} {
+				if v := r.Header.Get(h); v != "" {
+					headers.Set(h, v)
+				}
+			}
+			for k, vals := range r.Header {
+				if strings.HasPrefix(strings.ToLower(k), "x-amz-meta-") && len(vals) > 0 {
+					user[strings.ToLower(strings.TrimPrefix(strings.ToLower(k), "x-amz-meta-"))] = vals[0]
+				}
+			}
+			if r.Header.Get("X-Amz-Copy-Source") != "" {
+				w.Header().Set("Content-Type", "application/xml")
+				_, _ = io.WriteString(w, `<CopyObjectResult><LastModified>2026-12-29T00:00:00.000Z</LastModified><ETag>"abc"</ETag></CopyObjectResult>`)
+				return
+			}
+			w.Header().Set("ETag", `"abc"`)
+			w.WriteHeader(http.StatusOK)
+		case http.MethodHead:
+			for h := range headers {
+				w.Header().Set(h, headers.Get(h))
+			}
+			for k, v := range user {
+				w.Header().Set("X-Amz-Meta-"+k, v)
+			}
+			w.Header().Set("X-Amz-Server-Side-Encryption", "AES256")
+			w.Header().Set("X-Amz-Version-Id", "v1")
+			w.Header().Set("Content-Length", "13")
+			w.Header().Set("ETag", `"abc"`)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	store, err := ossfs.Open(ctx, ossfs.DriverConfig{
+		Driver:    "s3-compat",
+		Bucket:    "meta-bucket",
+		Endpoint:  srv.URL,
+		AccessKey: "ak",
+		SecretKey: "sk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	_, err = store.Put(ctx, "doc.txt", bytes.NewReader(body), ossfs.PutOptions{
+		ContentLength:  int64(len(body)),
+		ChecksumSHA256: wantSHA,
+		System: ossfs.SystemMetadata{
+			ContentType:        "text/plain",
+			CacheControl:       "max-age=60",
+			ContentDisposition: "inline",
+			ContentEncoding:    "identity",
+			ContentLanguage:    "ko",
+			Expires:            &exp,
+		},
+		Metadata: map[string]string{
+			"app-env": "dev",
+			"note":    "한국어-메타",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Stat(ctx, "doc.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ContentType != "text/plain" || st.CacheControl != "max-age=60" || st.ContentDisposition != "inline" ||
+		st.ContentEncoding != "identity" || st.ContentLanguage != "ko" || st.Expires == nil || !st.Expires.Equal(exp) {
+		t.Fatalf("system metadata mismatch: %+v", st.SystemMetadata())
+	}
+	if st.VersionID != "v1" || st.Encryption != "AES256" || st.Checksums.SHA256 != wantSHA {
+		t.Fatalf("operational metadata mismatch: %+v", st)
+	}
+	if _, leaked := st.Metadata[ossfs.MetaKeySHA256]; leaked {
+		t.Fatalf("oss-sha256 leaked into Metadata: %#v", st.Metadata)
+	}
+	if st.Metadata["app-env"] != "dev" || st.Metadata["note"] != "한국어-메타" {
+		t.Fatalf("user metadata mismatch: %#v", st.Metadata)
+	}
+
+	updater, ok := ossfs.AsMetadataUpdater(store)
+	if !ok {
+		t.Fatal("s3 store must implement MetadataUpdater")
+	}
+	updated, err := updater.UpdateMetadata(ctx, "doc.txt", ossfs.MetadataUpdateOptions{
+		System:     ossfs.SystemMetadata{CacheControl: "public, max-age=300"},
+		Metadata:   map[string]string{"owner": "infra"},
+		DeleteKeys: []string{"app-env"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.CacheControl != "public, max-age=300" || updated.ContentType != "text/plain" ||
+		updated.Metadata["owner"] != "infra" || updated.Metadata["app-env"] != "" ||
+		updated.Metadata["note"] != "한국어-메타" || updated.Checksums.SHA256 != wantSHA {
+		t.Fatalf("UpdateMetadata result mismatch: %+v", updated)
+	}
+}

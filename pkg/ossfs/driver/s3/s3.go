@@ -62,17 +62,20 @@ func (s *Store) Stat(ctx context.Context, key string) (ossfs.ObjectInfo, error) 
 		partCount = 1
 	}
 
+	userMeta, internalSHA := fromS3WireMetadata(out.Metadata)
 	info := ossfs.ObjectInfo{
 		Key:                clean,
 		Size:               aws.ToInt64(out.ContentLength),
 		ModTime:            aws.ToTime(out.LastModified),
 		ETag:               cleanedETag,
-		ContentType:        aws.ToString(out.ContentType),
-		Metadata:           copyMetadata(out.Metadata),
+		Metadata:           userMeta,
 		StorageClass:       string(out.StorageClass),
+		VersionID:          aws.ToString(out.VersionId),
+		Encryption:         extractS3Encryption(out.ServerSideEncryption, out.SSEKMSKeyId, out.SSECustomerAlgorithm),
 		MultipartPartCount: partCount,
-		Checksums:          extractChecksums(cleanedETag, out.ChecksumSHA256, out.ChecksumCRC32C, out.Metadata),
+		Checksums:          extractChecksums(cleanedETag, out.ChecksumSHA256, out.ChecksumCRC32C, internalSHA),
 	}
+	info.ApplySystemMetadata(extractS3SystemMetadata(out.ContentType, out.CacheControl, out.ContentDisposition, out.ContentEncoding, out.ContentLanguage, out.Expires, out.ExpiresString))
 	return info, nil
 }
 
@@ -176,17 +179,20 @@ func (s *Store) Get(ctx context.Context, key string, opts ossfs.GetOptions) (io.
 		partCount = 1
 	}
 
+	userMeta, internalSHA := fromS3WireMetadata(out.Metadata)
 	info := ossfs.ObjectInfo{
 		Key:                clean,
 		Size:               aws.ToInt64(out.ContentLength),
 		ModTime:            aws.ToTime(out.LastModified),
 		ETag:               cleanedETag,
-		ContentType:        aws.ToString(out.ContentType),
-		Metadata:           copyMetadata(out.Metadata),
+		Metadata:           userMeta,
 		StorageClass:       string(out.StorageClass),
+		VersionID:          aws.ToString(out.VersionId),
+		Encryption:         extractS3Encryption(out.ServerSideEncryption, out.SSEKMSKeyId, out.SSECustomerAlgorithm),
 		MultipartPartCount: partCount,
-		Checksums:          extractChecksums(cleanedETag, out.ChecksumSHA256, out.ChecksumCRC32C, out.Metadata),
+		Checksums:          extractChecksums(cleanedETag, out.ChecksumSHA256, out.ChecksumCRC32C, internalSHA),
 	}
+	info.ApplySystemMetadata(extractS3SystemMetadata(out.ContentType, out.CacheControl, out.ContentDisposition, out.ContentEncoding, out.ContentLanguage, out.Expires, out.ExpiresString))
 	return out.Body, info, nil
 }
 
@@ -206,13 +212,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, opts ossfs.Put
 		partSize = ossfs.MinPartSize
 	}
 
-	meta := copyMetadata(opts.Metadata)
-	if opts.ChecksumSHA256 != "" {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
-		meta[ossfs.MetaKeySHA256] = strings.ToLower(strings.TrimSpace(opts.ChecksumSHA256))
-	}
+	meta := toS3WireMetadata(opts.Metadata, opts.ChecksumSHA256)
 
 	// 길이를 미리 알고 있고 partSize 이하이면 바로 단일 업로드를 수행한다.
 	if opts.ContentLength > 0 && opts.ContentLength <= partSize {
@@ -250,6 +250,7 @@ func (s *Store) putSingle(ctx context.Context, key string, data []byte, meta map
 		contentMD5B64 = base64.StdEncoding.EncodeToString(sum[:])
 	}
 
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 	in := &awss3.PutObjectInput{
 		Bucket:        aws.String(s.bucket),
 		Key:           aws.String(key),
@@ -258,9 +259,7 @@ func (s *Store) putSingle(ctx context.Context, key string, data []byte, meta map
 		ContentMD5:    aws.String(contentMD5B64),
 		Metadata:      meta,
 	}
-	if opts.ContentType != "" {
-		in.ContentType = aws.String(opts.ContentType)
-	}
+	applyS3PutSystemHeaders(in, sys)
 	// 표준 AWS S3에서는 SDK ChecksumSHA256 헤더도 함께 전송하고, S3 호환에서는 메타데이터(oss-sha256)만 기록해 호환 오류를 피한다.
 	if !s.disableDefaultChecksum && opts.ChecksumSHA256 != "" {
 		if shaB64, err := ossfs.HexToBase64(opts.ChecksumSHA256); err == nil {
@@ -274,16 +273,19 @@ func (s *Store) putSingle(ctx context.Context, key string, data []byte, meta map
 	}
 
 	etag := ossfs.CleanETag(aws.ToString(out.ETag))
+	userMeta, internalSHA := fromS3WireMetadata(meta)
 	info := ossfs.ObjectInfo{
 		Key:                key,
 		Size:               int64(len(data)),
 		ModTime:            time.Now().UTC(),
 		ETag:               etag,
-		ContentType:        opts.ContentType,
-		Metadata:           meta,
+		Metadata:           userMeta,
+		VersionID:          aws.ToString(out.VersionId),
+		Encryption:         extractS3Encryption(out.ServerSideEncryption, out.SSEKMSKeyId, out.SSECustomerAlgorithm),
 		MultipartPartCount: 1,
-		Checksums:          extractChecksums(etag, out.ChecksumSHA256, out.ChecksumCRC32C, meta),
+		Checksums:          extractChecksums(etag, out.ChecksumSHA256, out.ChecksumCRC32C, internalSHA),
 	}
+	info.ApplySystemMetadata(sys)
 	return info, nil
 }
 
@@ -297,14 +299,13 @@ func (s *Store) putMultipart(
 	meta map[string]string,
 	opts ossfs.PutOptions,
 ) (ossfs.ObjectInfo, error) {
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 	createIn := &awss3.CreateMultipartUploadInput{
 		Bucket:   aws.String(s.bucket),
 		Key:      aws.String(key),
 		Metadata: meta,
 	}
-	if opts.ContentType != "" {
-		createIn.ContentType = aws.String(opts.ContentType)
-	}
+	applyS3CreateMultipartHeaders(createIn, sys)
 
 	created, err := s.client.CreateMultipartUpload(ctx, createIn)
 	if err != nil {
@@ -391,16 +392,19 @@ func (s *Store) putMultipart(
 	}
 
 	etag := ossfs.CleanETag(aws.ToString(compOut.ETag))
+	userMeta, internalSHA := fromS3WireMetadata(meta)
 	info := ossfs.ObjectInfo{
 		Key:                key,
 		Size:               totalSize,
 		ModTime:            time.Now().UTC(),
 		ETag:               etag,
-		ContentType:        opts.ContentType,
-		Metadata:           meta,
+		Metadata:           userMeta,
+		VersionID:          aws.ToString(compOut.VersionId),
+		Encryption:         extractS3Encryption(compOut.ServerSideEncryption, compOut.SSEKMSKeyId, nil),
 		MultipartPartCount: len(completed),
-		Checksums:          extractChecksums(etag, compOut.ChecksumSHA256, compOut.ChecksumCRC32C, meta),
+		Checksums:          extractChecksums(etag, compOut.ChecksumSHA256, compOut.ChecksumCRC32C, internalSHA),
 	}
+	info.ApplySystemMetadata(sys)
 	return info, nil
 }
 
@@ -437,6 +441,22 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.Copy
 	if srcBucket == "" {
 		srcBucket = s.bucket
 	}
+	var wireMeta map[string]string
+	var sys ossfs.SystemMetadata
+	if opts.ReplaceMetadata {
+		sys = ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
+		wireMeta = toS3WireMetadata(opts.Metadata, "")
+	}
+	return s.copyWithWireMeta(ctx, srcBucket, srcClean, dstClean, opts.ReplaceMetadata, sys, wireMeta)
+}
+
+func (s *Store) copyWithWireMeta(
+	ctx context.Context,
+	srcBucket, srcClean, dstClean string,
+	replaceMeta bool,
+	sys ossfs.SystemMetadata,
+	wireMeta map[string]string,
+) (ossfs.ObjectInfo, error) {
 	copySource := encodeCopySource(srcBucket, srcClean)
 
 	// 원본 크기를 확인해 5 GiB 초과 시 UploadPartCopy 멀티파트 서버사이드 복사를 수행한다.
@@ -445,7 +465,7 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.Copy
 		Key:    aws.String(srcClean),
 	}); hErr == nil {
 		if size := aws.ToInt64(head.ContentLength); size > maxSingleCopySize {
-			return s.copyMultipart(ctx, copySource, dstClean, size, opts)
+			return s.copyMultipart(ctx, copySource, dstClean, size, replaceMeta, sys, wireMeta)
 		}
 	}
 
@@ -454,12 +474,10 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.Copy
 		Key:        aws.String(dstClean),
 		CopySource: aws.String(copySource),
 	}
-	if opts.ReplaceMetadata {
+	if replaceMeta {
 		in.MetadataDirective = types.MetadataDirectiveReplace
-		in.Metadata = copyMetadata(opts.Metadata)
-		if opts.ContentType != "" {
-			in.ContentType = aws.String(opts.ContentType)
-		}
+		in.Metadata = wireMeta
+		applyS3CopySystemHeaders(in, sys)
 	}
 
 	out, err := s.client.CopyObject(ctx, in)
@@ -480,16 +498,35 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.Copy
 	}, nil
 }
 
-func (s *Store) copyMultipart(ctx context.Context, copySource, dstKey string, totalSize int64, opts ossfs.CopyOptions) (ossfs.ObjectInfo, error) {
+// UpdateMetadata는 본문을 내려받지 않고 자기 자신에 대한 CopyObject(REPLACE)로 메타데이터를 갱신한다(MetadataUpdater 구현).
+// 내부 oss-sha256 체크섬은 항상 보존한다.
+func (s *Store) UpdateMetadata(ctx context.Context, key string, opts ossfs.MetadataUpdateOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	cur, err := s.Stat(ctx, clean)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	newSys := ossfs.MergeSystemMetadata(cur.SystemMetadata(), opts.System, opts.ReplaceSystem)
+	newUser := ossfs.MergeUserMetadata(cur.Metadata, opts.Metadata, opts.DeleteKeys, opts.ReplaceMetadata)
+	wireMeta := toS3WireMetadata(newUser, cur.Checksums.SHA256)
+
+	if _, err := s.copyWithWireMeta(ctx, s.bucket, clean, clean, true, newSys, wireMeta); err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	return s.Stat(ctx, clean)
+}
+
+func (s *Store) copyMultipart(ctx context.Context, copySource, dstKey string, totalSize int64, replaceMeta bool, sys ossfs.SystemMetadata, wireMeta map[string]string) (ossfs.ObjectInfo, error) {
 	createIn := &awss3.CreateMultipartUploadInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(dstKey),
 	}
-	if opts.ReplaceMetadata {
-		createIn.Metadata = copyMetadata(opts.Metadata)
-		if opts.ContentType != "" {
-			createIn.ContentType = aws.String(opts.ContentType)
-		}
+	if replaceMeta {
+		createIn.Metadata = wireMeta
+		applyS3CreateMultipartHeaders(createIn, sys)
 	}
 	created, err := s.client.CreateMultipartUpload(ctx, createIn)
 	if err != nil {
@@ -650,21 +687,14 @@ func (s *Store) CreateMultipart(ctx context.Context, key string, opts ossfs.Mult
 	if err != nil {
 		return "", err
 	}
-	meta := copyMetadata(opts.Metadata)
-	if opts.ChecksumSHA256 != "" {
-		if meta == nil {
-			meta = make(map[string]string)
-		}
-		meta[ossfs.MetaKeySHA256] = strings.ToLower(strings.TrimSpace(opts.ChecksumSHA256))
-	}
+	meta := toS3WireMetadata(opts.Metadata, opts.ChecksumSHA256)
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 	in := &awss3.CreateMultipartUploadInput{
 		Bucket:   aws.String(s.bucket),
 		Key:      aws.String(clean),
 		Metadata: meta,
 	}
-	if opts.ContentType != "" {
-		in.ContentType = aws.String(opts.ContentType)
-	}
+	applyS3CreateMultipartHeaders(in, sys)
 	out, err := s.client.CreateMultipartUpload(ctx, in)
 	if err != nil {
 		return "", mapS3Error(err, clean)
@@ -789,7 +819,7 @@ func encodeCopySource(bucket, key string) string {
 	return url.PathEscape(bucket) + "/" + strings.Join(parts, "/")
 }
 
-func extractChecksums(cleanedETag string, sha256B64, crc32cB64 *string, meta map[string]string) ossfs.Checksums {
+func extractChecksums(cleanedETag string, sha256B64, crc32cB64 *string, internalSHA string) ossfs.Checksums {
 	var cs ossfs.Checksums
 	if ossfs.IsSinglePartMD5ETag(cleanedETag) {
 		cs.MD5 = cleanedETag
@@ -799,13 +829,8 @@ func extractChecksums(cleanedETag string, sha256B64, crc32cB64 *string, meta map
 			cs.SHA256 = h
 		}
 	}
-	if cs.SHA256 == "" {
-		for k, v := range meta {
-			if strings.EqualFold(k, ossfs.MetaKeySHA256) && v != "" {
-				cs.SHA256 = strings.ToLower(strings.TrimSpace(v))
-				break
-			}
-		}
+	if cs.SHA256 == "" && internalSHA != "" {
+		cs.SHA256 = strings.ToLower(strings.TrimSpace(internalSHA))
 	}
 	if crc32cB64 != nil && *crc32cB64 != "" {
 		if h, err := ossfs.Base64ToHex(*crc32cB64); err == nil {
@@ -813,6 +838,148 @@ func extractChecksums(cleanedETag string, sha256B64, crc32cB64 *string, meta map
 		}
 	}
 	return cs
+}
+
+func applyS3PutSystemHeaders(in *awss3.PutObjectInput, sys ossfs.SystemMetadata) {
+	if sys.ContentType != "" {
+		in.ContentType = aws.String(sys.ContentType)
+	}
+	if sys.CacheControl != "" {
+		in.CacheControl = aws.String(sys.CacheControl)
+	}
+	if sys.ContentDisposition != "" {
+		in.ContentDisposition = aws.String(sys.ContentDisposition)
+	}
+	if sys.ContentEncoding != "" {
+		in.ContentEncoding = aws.String(sys.ContentEncoding)
+	}
+	if sys.ContentLanguage != "" {
+		in.ContentLanguage = aws.String(sys.ContentLanguage)
+	}
+	if sys.Expires != nil {
+		t := sys.Expires.UTC()
+		in.Expires = &t
+	}
+}
+
+func applyS3CreateMultipartHeaders(in *awss3.CreateMultipartUploadInput, sys ossfs.SystemMetadata) {
+	if sys.ContentType != "" {
+		in.ContentType = aws.String(sys.ContentType)
+	}
+	if sys.CacheControl != "" {
+		in.CacheControl = aws.String(sys.CacheControl)
+	}
+	if sys.ContentDisposition != "" {
+		in.ContentDisposition = aws.String(sys.ContentDisposition)
+	}
+	if sys.ContentEncoding != "" {
+		in.ContentEncoding = aws.String(sys.ContentEncoding)
+	}
+	if sys.ContentLanguage != "" {
+		in.ContentLanguage = aws.String(sys.ContentLanguage)
+	}
+	if sys.Expires != nil {
+		t := sys.Expires.UTC()
+		in.Expires = &t
+	}
+}
+
+func applyS3CopySystemHeaders(in *awss3.CopyObjectInput, sys ossfs.SystemMetadata) {
+	if sys.ContentType != "" {
+		in.ContentType = aws.String(sys.ContentType)
+	}
+	if sys.CacheControl != "" {
+		in.CacheControl = aws.String(sys.CacheControl)
+	}
+	if sys.ContentDisposition != "" {
+		in.ContentDisposition = aws.String(sys.ContentDisposition)
+	}
+	if sys.ContentEncoding != "" {
+		in.ContentEncoding = aws.String(sys.ContentEncoding)
+	}
+	if sys.ContentLanguage != "" {
+		in.ContentLanguage = aws.String(sys.ContentLanguage)
+	}
+	if sys.Expires != nil {
+		t := sys.Expires.UTC()
+		in.Expires = &t
+	}
+}
+
+func extractS3SystemMetadata(contentType, cacheControl, contentDisposition, contentEncoding, contentLanguage *string, expires *time.Time, expiresStr *string) ossfs.SystemMetadata {
+	sm := ossfs.SystemMetadata{
+		ContentType:        aws.ToString(contentType),
+		CacheControl:       aws.ToString(cacheControl),
+		ContentDisposition: aws.ToString(contentDisposition),
+		ContentEncoding:    aws.ToString(contentEncoding),
+		ContentLanguage:    aws.ToString(contentLanguage),
+	}
+	if expires != nil && !expires.IsZero() {
+		t := expires.UTC()
+		sm.Expires = &t
+	} else if expiresStr != nil && strings.TrimSpace(*expiresStr) != "" {
+		if t, ok := parseHTTPExpires(*expiresStr); ok {
+			sm.Expires = &t
+		}
+	}
+	return sm
+}
+
+func parseHTTPExpires(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if t, err := http.ParseTime(s); err == nil {
+		return t.UTC(), true
+	}
+	for _, layout := range []string{time.RFC1123, time.RFC1123Z, time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func extractS3Encryption(sse types.ServerSideEncryption, kmsKeyID, customerAlgo *string) string {
+	if algo := aws.ToString(customerAlgo); algo != "" {
+		return "SSE-C:" + algo
+	}
+	if sse == "" {
+		return ""
+	}
+	if kms := aws.ToString(kmsKeyID); kms != "" {
+		return string(sse) + ":" + kms
+	}
+	return string(sse)
+}
+
+func toS3WireMetadata(userMeta map[string]string, sha256Hex string) map[string]string {
+	filtered := ossfs.FilterUserMetadata(userMeta)
+	if len(filtered) == 0 && sha256Hex == "" {
+		return nil
+	}
+	dst := make(map[string]string, len(filtered)+1)
+	for k, v := range filtered {
+		dst[k] = ossfs.EncodeMetadataValue(v)
+	}
+	if sha256Hex != "" {
+		dst[ossfs.MetaKeySHA256] = strings.ToLower(strings.TrimSpace(sha256Hex))
+	}
+	return dst
+}
+
+func fromS3WireMetadata(raw map[string]string) (map[string]string, string) {
+	if len(raw) == 0 {
+		return nil, ""
+	}
+	decoded := make(map[string]string, len(raw))
+	for k, v := range raw {
+		decoded[strings.ToLower(strings.TrimSpace(k))] = ossfs.DecodeMetadataValue(v)
+	}
+	user, internal := ossfs.SplitMetadata(decoded)
+	var sha string
+	if internal != nil {
+		sha = internal[ossfs.MetaKeySHA256]
+	}
+	return user, sha
 }
 
 func mapS3Error(err error, key string) error {
@@ -842,15 +1009,4 @@ func mapS3Error(err error, key string) error {
 		return fmt.Errorf("%w: %s", ossfs.ErrNotFound, key)
 	}
 	return err
-}
-
-func copyMetadata(src map[string]string) map[string]string {
-	if len(src) == 0 {
-		return nil
-	}
-	dst := make(map[string]string, len(src))
-	for k, v := range src {
-		dst[strings.ToLower(k)] = v
-	}
-	return dst
 }

@@ -31,7 +31,6 @@ import (
 )
 
 const (
-	azureMetaKeySHA256 = "oss_sha256"
 	urlCopyConcurrency = 4
 	deleteConcurrency  = 8
 )
@@ -71,7 +70,7 @@ func (s *Store) Stat(ctx context.Context, key string) (ossfs.ObjectInfo, error) 
 		return ossfs.ObjectInfo{}, mapAzError(err, clean)
 	}
 
-	meta := fromAzureMetadata(props.Metadata)
+	meta, internalSHA := fromAzureMetadata(props.Metadata)
 	etag := ""
 	if props.ETag != nil {
 		etag = ossfs.CleanETag(string(*props.ETag))
@@ -84,25 +83,28 @@ func (s *Store) Stat(ctx context.Context, key string) (ossfs.ObjectInfo, error) 
 	if props.LastModified != nil {
 		modTime = *props.LastModified
 	}
-	contentType := ""
-	if props.ContentType != nil {
-		contentType = *props.ContentType
-	}
 	tier := ""
 	if props.AccessTier != nil {
 		tier = *props.AccessTier
 	}
+	versionID := ""
+	if props.VersionID != nil {
+		versionID = *props.VersionID
+	}
 
-	return ossfs.ObjectInfo{
+	info := ossfs.ObjectInfo{
 		Key:          clean,
 		Size:         size,
 		ModTime:      modTime,
 		ETag:         etag,
-		ContentType:  contentType,
 		Metadata:     meta,
 		StorageClass: tier,
-		Checksums:    extractChecksums(etag, props.ContentMD5, meta),
-	}, nil
+		VersionID:    versionID,
+		Encryption:   extractAzureEncryption(props.IsServerEncrypted, props.EncryptionScope, props.EncryptionKeySHA256),
+		Checksums:    extractChecksums(etag, props.ContentMD5, internalSHA),
+	}
+	info.ApplySystemMetadata(extractAzureSystemMetadata(props.ContentType, props.CacheControl, props.ContentDisposition, props.ContentEncoding, props.ContentLanguage))
+	return info, nil
 }
 
 // List는 Azure Blob 목록을 한 페이지씩 조회한다. Recursive가 true면 Flat, false면 Hierarchy(Delimiter)로 조회한다.
@@ -220,7 +222,7 @@ func (s *Store) Get(ctx context.Context, key string, opts ossfs.GetOptions) (io.
 		return nil, ossfs.ObjectInfo{}, mapAzError(err, clean)
 	}
 
-	meta := fromAzureMetadata(resp.Metadata)
+	meta, internalSHA := fromAzureMetadata(resp.Metadata)
 	etag := ""
 	if resp.ETag != nil {
 		etag = ossfs.CleanETag(string(*resp.ETag))
@@ -233,20 +235,22 @@ func (s *Store) Get(ctx context.Context, key string, opts ossfs.GetOptions) (io.
 	if resp.LastModified != nil {
 		modTime = *resp.LastModified
 	}
-	contentType := ""
-	if resp.ContentType != nil {
-		contentType = *resp.ContentType
+	versionID := ""
+	if resp.VersionID != nil {
+		versionID = *resp.VersionID
 	}
 
 	info := ossfs.ObjectInfo{
-		Key:         clean,
-		Size:        size,
-		ModTime:     modTime,
-		ETag:        etag,
-		ContentType: contentType,
-		Metadata:    meta,
-		Checksums:   extractChecksums(etag, resp.ContentMD5, meta),
+		Key:        clean,
+		Size:       size,
+		ModTime:    modTime,
+		ETag:       etag,
+		Metadata:   meta,
+		VersionID:  versionID,
+		Encryption: extractAzureEncryption(resp.IsServerEncrypted, resp.EncryptionScope, resp.EncryptionKeySHA256),
+		Checksums:  extractChecksums(etag, resp.ContentMD5, internalSHA),
 	}
+	info.ApplySystemMetadata(extractAzureSystemMetadata(resp.ContentType, resp.CacheControl, resp.ContentDisposition, resp.ContentEncoding, resp.ContentLanguage))
 	return resp.Body, info, nil
 }
 
@@ -294,14 +298,9 @@ func (s *Store) putSingle(ctx context.Context, key string, data []byte, opts oss
 		return ossfs.ObjectInfo{}, fmt.Errorf("%w: sha256 expected=%s actual=%s", ossfs.ErrChecksumMismatch, opts.ChecksumSHA256, shaHex)
 	}
 
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 	azMeta := toAzureMetadata(opts.Metadata, shaHex)
-	headers := &blob.HTTPHeaders{
-		BlobContentMD5: md5Sum[:],
-	}
-	if opts.ContentType != "" {
-		ct := opts.ContentType
-		headers.BlobContentType = &ct
-	}
+	headers := buildAzureHTTPHeaders(sys, md5Sum[:])
 
 	bb := s.containerClient.NewBlockBlobClient(key)
 	resp, err := bb.Upload(ctx, streaming.NopCloser(bytes.NewReader(data)), &blockblob.UploadOptions{
@@ -320,20 +319,21 @@ func (s *Store) putSingle(ctx context.Context, key string, data []byte, opts oss
 	if resp.LastModified != nil {
 		modTime = *resp.LastModified
 	}
-	meta := fromAzureMetadata(azMeta)
-	return ossfs.ObjectInfo{
+	userMeta, _ := fromAzureMetadata(azMeta)
+	info := ossfs.ObjectInfo{
 		Key:                key,
 		Size:               int64(len(data)),
 		ModTime:            modTime,
 		ETag:               etag,
-		ContentType:        opts.ContentType,
-		Metadata:           meta,
+		Metadata:           userMeta,
 		MultipartPartCount: 1,
 		Checksums: ossfs.Checksums{
 			MD5:    md5Hex,
 			SHA256: shaHex,
 		},
-	}, nil
+	}
+	info.ApplySystemMetadata(sys)
+	return info, nil
 }
 
 func (s *Store) putMultipart(
@@ -347,6 +347,7 @@ func (s *Store) putMultipart(
 ) (ossfs.ObjectInfo, error) {
 	initOpts := ossfs.MultipartInitOptions{
 		ContentType:    opts.ContentType,
+		System:         opts.System,
 		ChecksumSHA256: opts.ChecksumSHA256,
 		Metadata:       opts.Metadata,
 	}
@@ -496,13 +497,12 @@ func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, par
 	sess := s.uploads[uploadID]
 	s.mu.Unlock()
 
-	contentType := opts.ContentType
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 	checksumSHA := opts.ChecksumSHA256
 	meta := opts.Metadata
 	if sess != nil {
-		if contentType == "" {
-			contentType = sess.opts.ContentType
-		}
+		sessSys := ossfs.ResolveSystemMetadata(sess.opts.ContentType, sess.opts.System)
+		sys = ossfs.MergeSystemMetadata(sessSys, sys, false)
 		if checksumSHA == "" {
 			checksumSHA = sess.opts.ChecksumSHA256
 		}
@@ -511,11 +511,7 @@ func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, par
 		}
 	}
 
-	var headers *blob.HTTPHeaders
-	if contentType != "" {
-		ct := contentType
-		headers = &blob.HTTPHeaders{BlobContentType: &ct}
-	}
+	headers := buildAzureHTTPHeaders(sys, nil)
 	bb := s.containerClient.NewBlockBlobClient(clean)
 	resp, err := bb.CommitBlockList(ctx, blockIDs, &blockblob.CommitBlockListOptions{
 		HTTPHeaders: headers,
@@ -537,13 +533,14 @@ func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, par
 	if resp.ETag != nil {
 		etag = ossfs.CleanETag(string(*resp.ETag))
 	}
-	return ossfs.ObjectInfo{
+	info := ossfs.ObjectInfo{
 		Key:                clean,
 		ModTime:            time.Now().UTC(),
 		ETag:               etag,
-		ContentType:        contentType,
 		MultipartPartCount: len(sorted),
-	}, nil
+	}
+	info.ApplySystemMetadata(sys)
+	return info, nil
 }
 
 // AbortMultipart는 로컬 멀티파트 세션을 제거한다. 커밋되지 않은 스테이징 블록은 Azure가 자동 정리한다(MultipartUploader 구현).
@@ -565,12 +562,9 @@ func (s *Store) CopyFromURL(ctx context.Context, srcURL, dstKey string, opts oss
 		return ossfs.ObjectInfo{}, fmt.Errorf("%w: source url cannot be empty", ossfs.ErrInvalidKey)
 	}
 
+	sys := ossfs.ResolveSystemMetadata(opts.ContentType, opts.System)
 	azMeta := toAzureMetadata(opts.Metadata, opts.ChecksumSHA256)
-	var headers *blob.HTTPHeaders
-	if opts.ContentType != "" {
-		ct := opts.ContentType
-		headers = &blob.HTTPHeaders{BlobContentType: &ct}
-	}
+	headers := buildAzureHTTPHeaders(sys, nil)
 
 	bb := s.containerClient.NewBlockBlobClient(clean)
 	if opts.Size > 0 && opts.Size > s.urlCopyThreshold {
@@ -593,14 +587,16 @@ func (s *Store) CopyFromURL(ctx context.Context, srcURL, dstKey string, opts oss
 	if resp.ETag != nil {
 		etag = ossfs.CleanETag(string(*resp.ETag))
 	}
-	return ossfs.ObjectInfo{
-		Key:         clean,
-		Size:        opts.Size,
-		ModTime:     time.Now().UTC(),
-		ETag:        etag,
-		ContentType: opts.ContentType,
-		Metadata:    fromAzureMetadata(azMeta),
-	}, nil
+	userMeta, _ := fromAzureMetadata(azMeta)
+	info := ossfs.ObjectInfo{
+		Key:      clean,
+		Size:     opts.Size,
+		ModTime:  time.Now().UTC(),
+		ETag:     etag,
+		Metadata: userMeta,
+	}
+	info.ApplySystemMetadata(sys)
+	return info, nil
 }
 
 func (s *Store) copyFromURLChunked(
@@ -695,12 +691,13 @@ func (s *Store) copyFromURLChunked(
 	if resp.ETag != nil {
 		etag = ossfs.CleanETag(string(*resp.ETag))
 	}
+	userMeta, _ := fromAzureMetadata(azMeta)
 	return ossfs.ObjectInfo{
 		Key:                dstKey,
 		Size:               totalSize,
 		ModTime:            time.Now().UTC(),
 		ETag:               etag,
-		Metadata:           fromAzureMetadata(azMeta),
+		Metadata:           userMeta,
 		MultipartPartCount: numParts,
 	}, nil
 }
@@ -790,10 +787,52 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string, opts ossfs.Copy
 		srcURL = fmt.Sprintf("%s/%s/%s", s.serviceURL, srcContainer, srcClean)
 	}
 
+	// 메타데이터·헤더 교체 요청이 없으면 원본 헤더·메타데이터를 그대로 유지하기 위해 nil을 전달한다.
+	if !opts.ReplaceMetadata && opts.ContentType == "" && opts.System.IsZero() && len(opts.Metadata) == 0 {
+		return s.CopyFromURL(ctx, srcURL, dstKey, ossfs.URLCopyOptions{})
+	}
 	return s.CopyFromURL(ctx, srcURL, dstKey, ossfs.URLCopyOptions{
 		ContentType: opts.ContentType,
+		System:      opts.System,
 		Metadata:    opts.Metadata,
 	})
+}
+
+// UpdateMetadata는 SetHTTPHeaders와 SetMetadata로 본문 재업로드 없이 메타데이터를 갱신한다(MetadataUpdater 구현).
+// Azure SetHTTPHeaders는 생략된 ContentMD5를 지우므로 기존 ContentMD5를 반드시 보존한다.
+func (s *Store) UpdateMetadata(ctx context.Context, key string, opts ossfs.MetadataUpdateOptions) (ossfs.ObjectInfo, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return ossfs.ObjectInfo{}, err
+	}
+	bc := s.containerClient.NewBlobClient(clean)
+	props, err := bc.GetProperties(ctx, nil)
+	if err != nil {
+		return ossfs.ObjectInfo{}, mapAzError(err, clean)
+	}
+
+	curSys := extractAzureSystemMetadata(props.ContentType, props.CacheControl, props.ContentDisposition, props.ContentEncoding, props.ContentLanguage)
+	curUser, curSHA := fromAzureMetadata(props.Metadata)
+
+	newSys := ossfs.MergeSystemMetadata(curSys, opts.System, opts.ReplaceSystem)
+	newUser := ossfs.MergeUserMetadata(curUser, opts.Metadata, opts.DeleteKeys, opts.ReplaceMetadata)
+
+	headers := buildAzureHTTPHeaders(newSys, props.ContentMD5)
+	if headers == nil {
+		headers = &blob.HTTPHeaders{}
+	}
+	if _, err := bc.SetHTTPHeaders(ctx, *headers, nil); err != nil {
+		return ossfs.ObjectInfo{}, mapAzError(err, clean)
+	}
+
+	azMeta := toAzureMetadata(newUser, curSHA)
+	if azMeta == nil {
+		azMeta = map[string]*string{}
+	}
+	if _, err := bc.SetMetadata(ctx, azMeta, nil); err != nil {
+		return ossfs.ObjectInfo{}, mapAzError(err, clean)
+	}
+	return s.Stat(ctx, clean)
 }
 
 // DeleteBatch는 제한된 동시성으로 여러 Blob을 병렬 삭제한다(BatchDeleter 구현).
@@ -840,44 +879,115 @@ func makeBlockID(uploadID string, partNumber int) string {
 	return base64.StdEncoding.EncodeToString([]byte(raw))
 }
 
-// toAzureMetadata는 Azure 메타데이터 키 제약(하이픈 불가)에 맞춰 키를 변환한다.
+// toAzureMetadata는 Azure C# 식별자 제약과 ASCII 제약에 맞춰 키·값을 가역 변환하고 oss_sha256을 기록한다.
 func toAzureMetadata(src map[string]string, sha256Hex string) map[string]*string {
-	if len(src) == 0 && sha256Hex == "" {
+	filtered := ossfs.FilterUserMetadata(src)
+	if len(filtered) == 0 && sha256Hex == "" {
 		return nil
 	}
-	dst := make(map[string]*string, len(src)+1)
-	for k, v := range src {
-		normKey := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(k)), "-", "_")
-		if normKey == "" {
+	dst := make(map[string]*string, len(filtered)+1)
+	for k, v := range filtered {
+		wireKey := ossfs.EncodeAzureMetaKey(k)
+		if wireKey == "" {
 			continue
 		}
-		val := v
-		dst[normKey] = &val
+		val := ossfs.EncodeMetadataValue(v)
+		dst[wireKey] = &val
 	}
 	if sha256Hex != "" {
 		val := strings.ToLower(strings.TrimSpace(sha256Hex))
-		dst[azureMetaKeySHA256] = &val
+		dst[ossfs.EncodeAzureMetaKey(ossfs.MetaKeySHA256)] = &val
 	}
 	return dst
 }
 
-// fromAzureMetadata는 Azure 메타데이터 키를 소문자로 정규화하고 oss_sha256을 ossfs.MetaKeySHA256으로 복원한다.
-func fromAzureMetadata(src map[string]*string) map[string]string {
+// fromAzureMetadata는 Azure 메타데이터 키·값을 가역 복원하고 사용자 메타데이터와 내부 oss-sha256을 분리한다.
+func fromAzureMetadata(src map[string]*string) (map[string]string, string) {
 	if len(src) == 0 {
-		return nil
+		return nil, ""
 	}
-	dst := make(map[string]string, len(src))
+	decoded := make(map[string]string, len(src))
 	for k, v := range src {
 		if v == nil {
 			continue
 		}
-		norm := strings.ToLower(strings.TrimSpace(k))
-		if norm == azureMetaKeySHA256 {
-			norm = ossfs.MetaKeySHA256
+		key := ossfs.DecodeAzureMetaKey(k)
+		if key == "" {
+			continue
 		}
-		dst[norm] = *v
+		decoded[key] = ossfs.DecodeMetadataValue(*v)
 	}
-	return dst
+	user, internal := ossfs.SplitMetadata(decoded)
+	var sha string
+	if internal != nil {
+		sha = strings.ToLower(strings.TrimSpace(internal[ossfs.MetaKeySHA256]))
+	}
+	return user, sha
+}
+
+func buildAzureHTTPHeaders(sys ossfs.SystemMetadata, contentMD5 []byte) *blob.HTTPHeaders {
+	if sys.ContentType == "" && sys.CacheControl == "" && sys.ContentDisposition == "" &&
+		sys.ContentEncoding == "" && sys.ContentLanguage == "" && len(contentMD5) == 0 {
+		return nil
+	}
+	h := &blob.HTTPHeaders{}
+	if len(contentMD5) > 0 {
+		h.BlobContentMD5 = contentMD5
+	}
+	if sys.ContentType != "" {
+		v := sys.ContentType
+		h.BlobContentType = &v
+	}
+	if sys.CacheControl != "" {
+		v := sys.CacheControl
+		h.BlobCacheControl = &v
+	}
+	if sys.ContentDisposition != "" {
+		v := sys.ContentDisposition
+		h.BlobContentDisposition = &v
+	}
+	if sys.ContentEncoding != "" {
+		v := sys.ContentEncoding
+		h.BlobContentEncoding = &v
+	}
+	if sys.ContentLanguage != "" {
+		v := sys.ContentLanguage
+		h.BlobContentLanguage = &v
+	}
+	return h
+}
+
+func extractAzureSystemMetadata(contentType, cacheControl, contentDisposition, contentEncoding, contentLanguage *string) ossfs.SystemMetadata {
+	var sm ossfs.SystemMetadata
+	if contentType != nil {
+		sm.ContentType = *contentType
+	}
+	if cacheControl != nil {
+		sm.CacheControl = *cacheControl
+	}
+	if contentDisposition != nil {
+		sm.ContentDisposition = *contentDisposition
+	}
+	if contentEncoding != nil {
+		sm.ContentEncoding = *contentEncoding
+	}
+	if contentLanguage != nil {
+		sm.ContentLanguage = *contentLanguage
+	}
+	return sm
+}
+
+func extractAzureEncryption(isEncrypted *bool, scope, keySHA *string) string {
+	if keySHA != nil && *keySHA != "" {
+		return "CPK:" + *keySHA
+	}
+	if scope != nil && *scope != "" {
+		return "Scope:" + *scope
+	}
+	if isEncrypted != nil && *isEncrypted {
+		return "AES256"
+	}
+	return ""
 }
 
 func blobItemToInfo(item *container.BlobItem) ossfs.ObjectInfo {
@@ -891,9 +1001,14 @@ func blobItemToInfo(item *container.BlobItem) ossfs.ObjectInfo {
 	var size int64
 	var modTime time.Time
 	etag := ""
-	contentType := ""
 	tier := ""
+	versionID := ""
 	var contentMD5 []byte
+	var sys ossfs.SystemMetadata
+	var enc string
+	if item.VersionID != nil {
+		versionID = *item.VersionID
+	}
 	if item.Properties != nil {
 		if item.Properties.ContentLength != nil {
 			size = *item.Properties.ContentLength
@@ -904,39 +1019,38 @@ func blobItemToInfo(item *container.BlobItem) ossfs.ObjectInfo {
 		if item.Properties.ETag != nil {
 			etag = ossfs.CleanETag(string(*item.Properties.ETag))
 		}
-		if item.Properties.ContentType != nil {
-			contentType = *item.Properties.ContentType
-		}
 		if item.Properties.AccessTier != nil {
 			tier = string(*item.Properties.AccessTier)
 		}
+		sys = extractAzureSystemMetadata(item.Properties.ContentType, item.Properties.CacheControl, item.Properties.ContentDisposition, item.Properties.ContentEncoding, item.Properties.ContentLanguage)
+		enc = extractAzureEncryption(item.Properties.ServerEncrypted, item.Properties.EncryptionScope, item.Properties.CustomerProvidedKeySHA256)
 		contentMD5 = item.Properties.ContentMD5
 	}
-	meta := fromAzureMetadata(item.Metadata)
-	return ossfs.ObjectInfo{
+	meta, internalSHA := fromAzureMetadata(item.Metadata)
+	info := ossfs.ObjectInfo{
 		Key:          key,
 		Size:         size,
 		ModTime:      modTime,
 		ETag:         etag,
-		ContentType:  contentType,
 		Metadata:     meta,
 		StorageClass: tier,
-		Checksums:    extractChecksums(etag, contentMD5, meta),
+		VersionID:    versionID,
+		Encryption:   enc,
+		Checksums:    extractChecksums(etag, contentMD5, internalSHA),
 	}
+	info.ApplySystemMetadata(sys)
+	return info
 }
 
-func extractChecksums(cleanedETag string, contentMD5 []byte, meta map[string]string) ossfs.Checksums {
+func extractChecksums(cleanedETag string, contentMD5 []byte, internalSHA string) ossfs.Checksums {
 	var cs ossfs.Checksums
 	if len(contentMD5) > 0 {
 		cs.MD5 = hex.EncodeToString(contentMD5)
 	} else if ossfs.IsSinglePartMD5ETag(cleanedETag) {
 		cs.MD5 = cleanedETag
 	}
-	for k, v := range meta {
-		if strings.EqualFold(k, ossfs.MetaKeySHA256) && v != "" {
-			cs.SHA256 = strings.ToLower(strings.TrimSpace(v))
-			break
-		}
+	if internalSHA != "" {
+		cs.SHA256 = strings.ToLower(strings.TrimSpace(internalSHA))
 	}
 	return cs
 }

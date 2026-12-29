@@ -9,6 +9,8 @@ import (
 	"io"
 	"sync"
 
+	"go.uber.org/zap"
+
 	"github.com/jjang-go/oss/pkg/ossfs"
 )
 
@@ -38,7 +40,7 @@ func (StreamingWorkerStrategy) MigrateObject(ctx context.Context, src, dst Endpo
 	if uploader, ok := ossfs.AsMultipartUploader(dst.Store); ok && obj.Size > partSize && partConcurrency > 1 {
 		return migrateParallelMultipart(ctx, src, dst, uploader, obj, dstKey, partConcurrency, opts)
 	}
-	return migratePipeStream(ctx, src, dst, obj, dstKey, partSize)
+	return migratePipeStream(ctx, src, dst, obj, dstKey, partSize, opts)
 }
 
 func effectivePartSize(dstDriver string, requested, objSize int64) int64 {
@@ -58,10 +60,34 @@ func effectivePartSize(dstDriver string, requested, objSize int64) int64 {
 	return partSize
 }
 
-func migratePipeStream(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectInfo, dstKey string, partSize int64) error {
+func migratePipeStream(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectInfo, dstKey string, partSize int64, opts Options) error {
+	mode := opts.MetadataMode
+	if mode == "" {
+		mode = ossfs.MetadataModeBestEffort
+	}
+
 	rc, getInfo, err := src.Store.Get(ctx, obj.Key, ossfs.GetOptions{RangeEnd: -1})
 	if err != nil {
 		return err
+	}
+
+	sys := getInfo.SystemMetadata()
+	if sys.ContentType == "" {
+		sys.ContentType = obj.ContentType
+	}
+	prep, pErr := ossfs.PrepareTransferMetadata(dst.Driver, sys, getInfo.Metadata, mode)
+	if pErr != nil {
+		_ = rc.Close()
+		return fmt.Errorf("migrate: metadata check failed for %q -> %q: %w", obj.Key, dstKey, pErr)
+	}
+	if opts.Logger != nil {
+		for _, w := range prep.Warnings {
+			opts.Logger.Warn("metadata adjusted during transfer",
+				zap.String("src_key", obj.Key),
+				zap.String("dst_key", dstKey),
+				zap.String("reason", w),
+			)
+		}
 	}
 
 	pr, pw := io.Pipe()
@@ -74,14 +100,12 @@ func migratePipeStream(ctx context.Context, src, dst Endpoint, obj ossfs.ObjectI
 	}()
 
 	putOpts := ossfs.PutOptions{
-		ContentType:    getInfo.ContentType,
+		ContentType:    prep.System.ContentType,
+		System:         prep.System,
 		ContentLength:  getInfo.Size,
 		ChecksumSHA256: objSHA256(getInfo),
-		Metadata:       getInfo.Metadata,
+		Metadata:       prep.Metadata,
 		PartSize:       partSize,
-	}
-	if putOpts.ContentType == "" {
-		putOpts.ContentType = obj.ContentType
 	}
 	if putOpts.ContentLength == 0 {
 		putOpts.ContentLength = obj.Size
@@ -112,17 +136,35 @@ func migrateParallelMultipart(
 	}
 	partSize := effectivePartSize(dst.Driver, opts.PartSize, meta.Size)
 	if meta.Size <= partSize {
-		return migratePipeStream(ctx, src, dst, meta, dstKey, partSize)
+		return migratePipeStream(ctx, src, dst, meta, dstKey, partSize, opts)
 	}
 
-	contentType := meta.ContentType
-	if contentType == "" {
-		contentType = obj.ContentType
+	mode := opts.MetadataMode
+	if mode == "" {
+		mode = ossfs.MetadataModeBestEffort
+	}
+	sys := meta.SystemMetadata()
+	if sys.ContentType == "" {
+		sys.ContentType = obj.ContentType
+	}
+	prep, err := ossfs.PrepareTransferMetadata(dst.Driver, sys, meta.Metadata, mode)
+	if err != nil {
+		return fmt.Errorf("migrate: metadata check failed for %q -> %q: %w", obj.Key, dstKey, err)
+	}
+	if opts.Logger != nil {
+		for _, w := range prep.Warnings {
+			opts.Logger.Warn("metadata adjusted during transfer",
+				zap.String("src_key", obj.Key),
+				zap.String("dst_key", dstKey),
+				zap.String("reason", w),
+			)
+		}
 	}
 	initOpts := ossfs.MultipartInitOptions{
-		ContentType:    contentType,
+		ContentType:    prep.System.ContentType,
+		System:         prep.System,
 		ChecksumSHA256: objSHA256(meta),
-		Metadata:       meta.Metadata,
+		Metadata:       prep.Metadata,
 	}
 
 	uploadID, err := uploader.CreateMultipart(ctx, dstKey, initOpts)

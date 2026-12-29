@@ -159,3 +159,57 @@ func TestMemoryMultipartUploader(t *testing.T) {
 		t.Fatalf("expected 0 active uploads after abort, got %d", store.ActiveMultipartCount())
 	}
 }
+
+func TestMemoryMetadataUpdater(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New(0)
+	payload := []byte("meta-test-body")
+	shaSum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(shaSum[:])
+
+	info, err := store.Put(ctx, "meta.txt", bytes.NewReader(payload), ossfs.PutOptions{
+		System: ossfs.SystemMetadata{
+			ContentType:        "text/plain",
+			CacheControl:       "max-age=60",
+			ContentDisposition: "inline",
+			ContentEncoding:    "identity",
+			ContentLanguage:    "en",
+		},
+		ChecksumSHA256: wantSHA,
+		Metadata: map[string]string{
+			"app-env": "dev",
+			"old-key": "drop-me",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := info.Metadata[ossfs.MetaKeySHA256]; leaked {
+		t.Fatalf("internal oss-sha256 leaked into user metadata: %#v", info.Metadata)
+	}
+	if info.Checksums.SHA256 != wantSHA {
+		t.Fatalf("checksum mismatch: %q != %q", info.Checksums.SHA256, wantSHA)
+	}
+
+	updater, ok := ossfs.AsMetadataUpdater(store)
+	if !ok {
+		t.Fatal("memory.Store must implement MetadataUpdater")
+	}
+	updated, err := updater.UpdateMetadata(ctx, "meta.txt", ossfs.MetadataUpdateOptions{
+		System:     ossfs.SystemMetadata{CacheControl: "public, max-age=3600"},
+		Metadata:   map[string]string{"app-env": "prod", "owner": "core"},
+		DeleteKeys: []string{"old-key"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ContentType != "text/plain" || updated.CacheControl != "public, max-age=3600" {
+		t.Fatalf("unexpected system metadata: %+v", updated.SystemMetadata())
+	}
+	if updated.Metadata["app-env"] != "prod" || updated.Metadata["owner"] != "core" || updated.Metadata["old-key"] != "" {
+		t.Fatalf("unexpected user metadata: %#v", updated.Metadata)
+	}
+	if updated.Checksums.SHA256 != wantSHA || updated.Size != int64(len(payload)) {
+		t.Fatalf("checksum or size lost after UpdateMetadata: %+v", updated)
+	}
+}

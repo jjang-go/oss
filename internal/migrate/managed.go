@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/jjang-go/oss/pkg/ossfs"
 )
 
@@ -235,6 +237,31 @@ func (URLPullStrategy) MigrateObject(ctx context.Context, src, dst Endpoint, obj
 		return fmt.Errorf("%w: destination store does not support URLCopier", ossfs.ErrNotSupported)
 	}
 
+	mode := opts.MetadataMode
+	if mode == "" {
+		mode = ossfs.MetadataModeBestEffort
+	}
+	fullObj := obj
+	if mode != ossfs.MetadataModeSkip {
+		// S3 ListObjectsV2 등은 사용자 메타데이터·HTTP 시스템 헤더를 포함하지 않으므로 Stat으로 보강한다.
+		if st, sErr := src.Store.Stat(ctx, obj.Key); sErr == nil {
+			fullObj = st
+		}
+	}
+	prep, err := ossfs.PrepareTransferMetadata(dst.Driver, fullObj.SystemMetadata(), fullObj.Metadata, mode)
+	if err != nil {
+		return fmt.Errorf("migrate: metadata check failed for %q -> %q: %w", obj.Key, dstKey, err)
+	}
+	if opts.Logger != nil {
+		for _, w := range prep.Warnings {
+			opts.Logger.Warn("metadata adjusted during transfer",
+				zap.String("src_key", obj.Key),
+				zap.String("dst_key", dstKey),
+				zap.String("reason", w),
+			)
+		}
+	}
+
 	ttl := opts.PresignTTL
 	if ttl <= 0 {
 		ttl = DefaultPresignTTL
@@ -246,10 +273,11 @@ func (URLPullStrategy) MigrateObject(ctx context.Context, src, dst Endpoint, obj
 
 	// 서명 URL 원문에는 임시 자격 증명 쿼리 파라미터가 포함되므로 로그나 오류 메시지에 노출하지 않는다.
 	_, err = copier.CopyFromURL(ctx, srcURL, dstKey, ossfs.URLCopyOptions{
-		ContentType:    obj.ContentType,
-		Size:           obj.Size,
-		ChecksumSHA256: objSHA256(obj),
-		Metadata:       obj.Metadata,
+		ContentType:    prep.System.ContentType,
+		System:         prep.System,
+		Size:           fullObj.Size,
+		ChecksumSHA256: objSHA256(fullObj),
+		Metadata:       prep.Metadata,
 	})
 	if err != nil {
 		return fmt.Errorf("migrate: url-pull failed for %q -> %q: %w", obj.Key, dstKey, err)
