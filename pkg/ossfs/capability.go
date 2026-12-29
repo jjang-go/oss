@@ -67,6 +67,26 @@ type MultipartUploader interface {
 	AbortMultipart(ctx context.Context, key, uploadID string) error
 }
 
+// UploadedPart는 진행 중인 멀티파트 업로드 세션에 이미 저장된 파트/블록 정보다.
+type UploadedPart struct {
+	PartNumber int    `json:"partNumber"`
+	Size       int64  `json:"size"`
+	ETag       string `json:"etag,omitempty"`
+}
+
+// MultipartUploadInfo는 저장소에 남아 있는 미완료 멀티파트 업로드 세션 요약이다.
+type MultipartUploadInfo struct {
+	Key       string    `json:"key"`
+	UploadID  string    `json:"uploadId"`
+	Initiated time.Time `json:"initiated,omitempty"`
+}
+
+// MultipartLister는 진행 중인 멀티파트 세션과 업로드된 파트 목록을 조회하는 선택 기능이다.
+type MultipartLister interface {
+	ListParts(ctx context.Context, key, uploadID string) ([]UploadedPart, error)
+	ListMultipartUploads(ctx context.Context, prefix string) ([]MultipartUploadInfo, error)
+}
+
 // URLCopyOptions는 원격 URL 직접 복사(예: Azure Put Blob/Block From URL) 시 지정하는 메타데이터다.
 type URLCopyOptions struct {
 	ContentType    string
@@ -148,4 +168,9 @@ func AsURLCopier(store Store) (URLCopier, bool) {
 // AsMetadataUpdater는 store 체인에서 MetadataUpdater 구현을 찾아 반환한다.
 func AsMetadataUpdater(store Store) (MetadataUpdater, bool) {
 	return AsCapability[MetadataUpdater](store)
+}
+
+// AsMultipartLister는 store 체인에서 MultipartLister 구현을 찾아 반환한다.
+func AsMultipartLister(store Store) (MultipartLister, bool) {
+	return AsCapability[MultipartLister](store)
 }

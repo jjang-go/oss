@@ -1,6 +1,7 @@
 package ossfs
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -50,6 +51,7 @@ const (
 	ReasonEmptyRelativePath        = "empty_relative_path"
 	ReasonBelowManagedThreshold    = "below_managed_threshold"
 	ReasonManagedFilterUnsupported = "managed_filter_unsupported"
+	ReasonResumed                  = "resumed"
 )
 
 // CompareResult는 비교 전략의 판정 결과와 이유 문자열을 담는다.
@@ -216,6 +218,10 @@ type SyncOptions struct {
 	DeleteExtra bool
 	// Force가 true면 비교를 생략하고 모든 파일을 다시 전송한다.
 	Force bool
+	// Resume이 true면 다운로드(.oss.part Range)와 멀티파트 업로드 체크포인트 이어받기·이어올리기를 활성화한다.
+	Resume bool
+	// CheckpointDir은 업로드 이어올리기 체크포인트 저장 디렉터리다. 비어 있으면 OS 사용자 캐시 디렉터리를 사용한다.
+	CheckpointDir string
 	// Filter는 prefix/suffix/glob/keys 기반 부분 동기화 조건이다.
 	Filter Filter
 	// OnEvent는 각 파일 처리 결과를 즉시 전달받는 선택 콜백이다.
@@ -237,9 +243,10 @@ func (o *SyncOptions) normalize() {
 // SyncEvent는 동기화 중 개별 파일에 대해 일어난 작업 결과를 기록한다.
 type SyncEvent struct {
 	// Action은 upload, download, skip, delete, error 중 하나다.
-	Action string `json:"action"`
-	Key    string `json:"key"`
-	Size   int64  `json:"size"`
+	Action       string `json:"action"`
+	Key          string `json:"key"`
+	Size         int64  `json:"size"`
+	ResumedBytes int64  `json:"resumedBytes,omitempty"`
 	// Reason은 Reason* 상수로 정의된 영문 사유 코드다.
 	Reason string `json:"reason,omitempty"`
 	// DryRun이 true면 실제 저장소 변경 없이 계획으로만 기록된 이벤트다.
@@ -264,10 +271,20 @@ func (r *SyncReport) record(ev SyncEvent) {
 	switch ev.Action {
 	case "upload":
 		r.Uploaded++
-		r.BytesTransferred += ev.Size
+		transferred := ev.Size - ev.ResumedBytes
+		if transferred < 0 {
+			transferred = 0
+		}
+		r.BytesTransferred += transferred
+		r.BytesSaved += ev.ResumedBytes
 	case "download":
 		r.Downloaded++
-		r.BytesTransferred += ev.Size
+		transferred := ev.Size - ev.ResumedBytes
+		if transferred < 0 {
+			transferred = 0
+		}
+		r.BytesTransferred += transferred
+		r.BytesSaved += ev.ResumedBytes
 	case "skip":
 		r.Skipped++
 		r.BytesSaved += ev.Size
@@ -334,6 +351,12 @@ func (s *Syncer) UploadFile(ctx context.Context, localPath, remoteKey string, op
 
 	if opts.DryRun {
 		return SyncEvent{Action: "upload", Key: key, Size: local.Size, Reason: reason, DryRun: true}, nil
+	}
+
+	if opts.Resume && local.Size > opts.PartSize {
+		if uploader, ok := AsMultipartUploader(s.store); ok {
+			return s.uploadFileResumable(ctx, uploader, local, key, reason, opts)
+		}
 	}
 
 	f, err := os.Open(localPath)
@@ -412,6 +435,10 @@ func (s *Syncer) DownloadFile(ctx context.Context, remoteKey, localPath string, 
 
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: err}, err
+	}
+
+	if opts.Resume {
+		return s.downloadFileResumable(ctx, key, localPath, remote, reason)
 	}
 
 	rc, getInfo, err := s.store.Get(ctx, key, GetOptions{RangeEnd: -1})
@@ -562,7 +589,7 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 				}
 				return nil
 			}
-			if strings.HasPrefix(path.Base(relSlash), ".oss-tmp-") {
+			if isResumeArtifactName(path.Base(relSlash)) {
 				return nil
 			}
 			if !cf.Matches(relSlash) {
@@ -615,6 +642,13 @@ func (s *Syncer) UploadDir(ctx context.Context, localDir, remotePrefix string, o
 
 		if opts.DryRun {
 			return SyncEvent{Action: "upload", Key: job.key, Size: local.Size, Reason: reason, DryRun: true}
+		}
+
+		if opts.Resume && local.Size > opts.PartSize {
+			if uploader, ok := AsMultipartUploader(s.store); ok {
+				ev, _ := s.uploadFileResumable(ctx, uploader, local, job.key, reason, opts)
+				return ev
+			}
 		}
 
 		f, err := os.Open(local.Path)
@@ -792,7 +826,7 @@ func (s *Syncer) DownloadDir(ctx context.Context, remotePrefix, localDir string,
 			if wErr != nil || d.IsDir() {
 				return nil
 			}
-			if strings.HasPrefix(d.Name(), ".oss-tmp-") {
+			if isResumeArtifactName(d.Name()) {
 				return nil
 			}
 			rel, rErr := filepath.Rel(localDir, p)
@@ -953,4 +987,239 @@ func reportFirstError(report SyncReport) error {
 		}
 	}
 	return nil
+}
+
+func (s *Syncer) downloadFileResumable(ctx context.Context, key, localPath string, remote ObjectInfo, reason string) (SyncEvent, error) {
+	partPath := downloadPartPath(localPath)
+	metaPath := downloadMetaPath(localPath)
+	remoteETag := CleanETag(remote.ETag)
+
+	var resumeOffset int64
+	if meta, ok := loadDownloadCheckpoint(metaPath); ok {
+		if partFI, pErr := os.Stat(partPath); pErr == nil {
+			if meta.Key == key && meta.Size == remote.Size && remoteETag != "" && CleanETag(meta.ETag) == remoteETag && partFI.Size() > 0 && partFI.Size() <= remote.Size {
+				resumeOffset = partFI.Size()
+			} else {
+				removeDownloadArtifacts(localPath)
+			}
+		}
+	} else if _, pErr := os.Stat(partPath); pErr == nil {
+		// 메타데이터 없는 고아 .oss.part 파일은 무결성을 보장할 수 없으므로 폐기한다.
+		removeDownloadArtifacts(localPath)
+	}
+
+	cp := DownloadCheckpoint{
+		Key:    key,
+		ETag:   remoteETag,
+		Size:   remote.Size,
+		SHA256: remoteSHA256(remote),
+	}
+	if err := saveDownloadCheckpoint(metaPath, cp); err != nil {
+		return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: err}, err
+	}
+
+	verifyInfo := remote
+	if resumeOffset < remote.Size {
+		openFlags := os.O_CREATE | os.O_RDWR
+		if resumeOffset == 0 {
+			openFlags |= os.O_TRUNC
+		}
+		partFile, err := os.OpenFile(partPath, openFlags, 0o644)
+		if err != nil {
+			return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: err}, err
+		}
+		if _, err := partFile.Seek(resumeOffset, io.SeekStart); err != nil {
+			_ = partFile.Close()
+			return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: err}, err
+		}
+
+		rc, getInfo, err := s.store.Get(ctx, key, GetOptions{RangeStart: resumeOffset, RangeEnd: -1})
+		if err != nil {
+			_ = partFile.Close()
+			return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: err}, err
+		}
+		if gotETag := CleanETag(getInfo.ETag); remoteETag != "" && gotETag != "" && gotETag != remoteETag {
+			_ = rc.Close()
+			_ = partFile.Close()
+			removeDownloadArtifacts(localPath)
+			mErr := fmt.Errorf("%w: remote object changed during resume key=%s expected_etag=%s actual_etag=%s", ErrChecksumMismatch, key, remoteETag, gotETag)
+			return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: mErr}, mErr
+		}
+
+		_, copyErr := io.Copy(partFile, rc)
+		_ = rc.Close()
+		closeErr := partFile.Close()
+		if copyErr != nil {
+			// 도중 중단 시 재실행 이어받기를 위해 .oss.part와 메타데이터를 보존한다.
+			return SyncEvent{Action: "error", Key: key, Size: remote.Size, ResumedBytes: resumeOffset, Err: copyErr}, copyErr
+		}
+		if closeErr != nil {
+			return SyncEvent{Action: "error", Key: key, Size: remote.Size, ResumedBytes: resumeOffset, Err: closeErr}, closeErr
+		}
+
+		if getInfo.ETag != "" {
+			verifyInfo.ETag = getInfo.ETag
+		}
+		if remoteSHA256(getInfo) != "" {
+			verifyInfo.Checksums.SHA256 = remoteSHA256(getInfo)
+		}
+	}
+
+	// 전체 임시 파일의 MD5·SHA-256을 계산해 원본과 대조한다.
+	f, err := os.Open(partPath)
+	if err != nil {
+		return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: err}, err
+	}
+	md5Hash := md5.New()
+	shaHash := sha256.New()
+	written, err := io.Copy(io.MultiWriter(md5Hash, shaHash), f)
+	_ = f.Close()
+	if err != nil {
+		return SyncEvent{Action: "error", Key: key, Size: remote.Size, Err: err}, err
+	}
+	actualMD5 := hex.EncodeToString(md5Hash.Sum(nil))
+	actualSHA := hex.EncodeToString(shaHash.Sum(nil))
+
+	if expectedSHA := remoteSHA256(verifyInfo); expectedSHA != "" {
+		if !strings.EqualFold(expectedSHA, actualSHA) {
+			removeDownloadArtifacts(localPath)
+			mErr := fmt.Errorf("%w: key=%s expected_sha256=%s actual_sha256=%s", ErrChecksumMismatch, key, expectedSHA, actualSHA)
+			return SyncEvent{Action: "error", Key: key, Size: written, Err: mErr}, mErr
+		}
+	} else if etag := CleanETag(verifyInfo.ETag); IsSinglePartMD5ETag(etag) {
+		if etag != actualMD5 {
+			removeDownloadArtifacts(localPath)
+			mErr := fmt.Errorf("%w: key=%s expected_etag=%s actual_md5=%s", ErrChecksumMismatch, key, etag, actualMD5)
+			return SyncEvent{Action: "error", Key: key, Size: written, Err: mErr}, mErr
+		}
+	}
+
+	if err := os.Rename(partPath, localPath); err != nil {
+		removeDownloadArtifacts(localPath)
+		return SyncEvent{Action: "error", Key: key, Size: written, Err: err}, err
+	}
+	_ = os.Remove(metaPath)
+	if !remote.ModTime.IsZero() {
+		_ = os.Chtimes(localPath, remote.ModTime, remote.ModTime)
+	}
+	if resumeOffset > 0 {
+		reason = ReasonResumed
+	}
+	return SyncEvent{Action: "download", Key: key, Size: written, ResumedBytes: resumeOffset, Reason: reason}, nil
+}
+
+func (s *Syncer) uploadFileResumable(
+	ctx context.Context,
+	uploader MultipartUploader,
+	local LocalFileMeta,
+	key string,
+	reason string,
+	opts SyncOptions,
+) (SyncEvent, error) {
+	partSize := opts.PartSize
+	if partSize <= 0 {
+		partSize = DefaultPartSize
+	}
+
+	cpPath := uploadCheckpointPath(opts.CheckpointDir, key, local.Path)
+	var (
+		uploadID      string
+		existingParts = make(map[int]UploadedPart)
+	)
+
+	if cp, ok := loadUploadCheckpoint(cpPath); ok {
+		matches := cp.Key == key && cp.Size == local.Size && cp.PartSize == partSize &&
+			strings.EqualFold(cp.SHA256, local.Digests.SHA256)
+		if !matches {
+			// 로컬 파일이나 파트 크기가 달라졌으면 구 세션을 정리하고 새로 시작한다.
+			_ = uploader.AbortMultipart(context.WithoutCancel(ctx), cp.Key, cp.UploadID)
+			removeUploadCheckpoint(cpPath)
+		} else if lister, hasLister := AsMultipartLister(s.store); hasLister {
+			parts, lErr := lister.ListParts(ctx, key, cp.UploadID)
+			if lErr == nil {
+				uploadID = cp.UploadID
+				for _, p := range parts {
+					existingParts[p.PartNumber] = p
+				}
+			} else if errors.Is(lErr, ErrNotFound) {
+				removeUploadCheckpoint(cpPath)
+			} else {
+				return SyncEvent{Action: "error", Key: key, Size: local.Size, Err: lErr}, lErr
+			}
+		} else {
+			uploadID = cp.UploadID
+		}
+	}
+
+	initOpts := MultipartInitOptions{
+		ChecksumSHA256: local.Digests.SHA256,
+	}
+	if uploadID == "" {
+		id, err := uploader.CreateMultipart(ctx, key, initOpts)
+		if err != nil {
+			return SyncEvent{Action: "error", Key: key, Size: local.Size, Err: err}, err
+		}
+		uploadID = id
+		if err := saveUploadCheckpoint(cpPath, UploadCheckpoint{
+			Key:       key,
+			LocalPath: local.Path,
+			UploadID:  uploadID,
+			Size:      local.Size,
+			PartSize:  partSize,
+			SHA256:    local.Digests.SHA256,
+			CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			return SyncEvent{Action: "error", Key: key, Size: local.Size, Err: err}, err
+		}
+	}
+
+	f, err := os.Open(local.Path)
+	if err != nil {
+		return SyncEvent{Action: "error", Key: key, Size: local.Size, Err: err}, err
+	}
+	defer f.Close()
+
+	numParts := int((local.Size + partSize - 1) / partSize)
+	completed := make([]CompletedPart, 0, numParts)
+	var resumedBytes int64
+
+	for partNum := 1; partNum <= numParts; partNum++ {
+		start := int64(partNum-1) * partSize
+		expectedLen := partSize
+		if start+expectedLen > local.Size {
+			expectedLen = local.Size - start
+		}
+
+		if ep, exists := existingParts[partNum]; exists && (ep.Size == 0 || ep.Size == expectedLen) {
+			completed = append(completed, CompletedPart{
+				PartNumber: partNum,
+				ETag:       ep.ETag,
+			})
+			resumedBytes += expectedLen
+			continue
+		}
+
+		buf := make([]byte, expectedLen)
+		if _, err := io.ReadFull(io.NewSectionReader(f, start, expectedLen), buf); err != nil {
+			return SyncEvent{Action: "error", Key: key, Size: local.Size, ResumedBytes: resumedBytes, Err: err}, err
+		}
+		sum := md5.Sum(buf)
+		md5Hex := hex.EncodeToString(sum[:])
+
+		// --resume 모드에서는 파트 업로드 실패 시 AbortMultipart를 호출하지 않고 체크포인트를 보존한다.
+		cp, err := uploader.UploadPart(ctx, key, uploadID, partNum, bytes.NewReader(buf), expectedLen, md5Hex)
+		if err != nil {
+			return SyncEvent{Action: "error", Key: key, Size: local.Size, ResumedBytes: resumedBytes, Err: err}, err
+		}
+		completed = append(completed, cp)
+	}
+
+	if _, err := uploader.CompleteMultipart(ctx, key, uploadID, completed, initOpts); err != nil {
+		return SyncEvent{Action: "error", Key: key, Size: local.Size, ResumedBytes: resumedBytes, Err: err}, err
+	}
+	removeUploadCheckpoint(cpPath)
+	if resumedBytes > 0 {
+		reason = ReasonResumed
+	}
+	return SyncEvent{Action: "upload", Key: key, Size: local.Size, ResumedBytes: resumedBytes, Reason: reason}, nil
 }

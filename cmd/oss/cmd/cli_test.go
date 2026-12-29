@@ -352,3 +352,51 @@ func TestMetaGetSetAndStatCLI(t *testing.T) {
 	assert.Equal(t, map[string]string{"only": "one"}, after.Metadata)
 	assert.Equal(t, "application/json", after.ContentType)
 }
+
+func TestMultipartListAndCleanCLI(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New(1024)
+	uid, err := mem.CreateMultipart(ctx, "pending/video.bin", ossfs.MultipartInitOptions{})
+	require.NoError(t, err)
+	_, err = mem.UploadPart(ctx, "pending/video.bin", uid, 1, bytes.NewReader([]byte("chunk1")), 6, "")
+	require.NoError(t, err)
+
+	appCfg := &config.AppConfig{
+		DefaultProfile: "mem",
+		Profiles: map[string]config.ProfileConfig{
+			"mem": {Driver: "memory", Bucket: "b"},
+		},
+	}
+
+	run := func(args ...string) (string, error) {
+		var buf bytes.Buffer
+		root := cmd.NewRootCmd(&cmd.Options{
+			ConfigLoader: func(_ string) (*config.AppConfig, error) { return appCfg, nil },
+			StoreOpener:  func(_ context.Context, _ config.ProfileConfig) (ossfs.Store, error) { return mem, nil },
+		})
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		err := root.Execute()
+		return buf.String(), err
+	}
+
+	listOut, err := run("multipart", "list", "--prefix", "pending/")
+	require.NoError(t, err)
+	assert.Contains(t, listOut, "pending/video.bin")
+	assert.Contains(t, listOut, uid)
+
+	dryOut, err := run("--lang", "ko", "multipart", "clean", "--prefix", "pending/", "--dry-run")
+	require.NoError(t, err)
+	assert.Contains(t, dryOut, "미완료 업로드 1건 정리 완료")
+	assert.Equal(t, 1, mem.ActiveMultipartCount())
+
+	cleanJSON, err := run("--json", "multipart", "clean", "--prefix", "pending/")
+	require.NoError(t, err)
+	assert.Contains(t, cleanJSON, `"aborted": 1`)
+	assert.Equal(t, 0, mem.ActiveMultipartCount())
+
+	emptyOut, err := run("multipart", "list")
+	require.NoError(t, err)
+	assert.Contains(t, emptyOut, "No incomplete multipart uploads.")
+}

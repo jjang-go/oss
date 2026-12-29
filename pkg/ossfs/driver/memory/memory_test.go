@@ -213,3 +213,38 @@ func TestMemoryMetadataUpdater(t *testing.T) {
 		t.Fatalf("checksum or size lost after UpdateMetadata: %+v", updated)
 	}
 }
+
+func TestMemoryMultipartLister(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New(1024)
+	lister, ok := ossfs.AsMultipartLister(store)
+	if !ok {
+		t.Fatal("memory.Store must implement MultipartLister")
+	}
+	uid, err := store.CreateMultipart(ctx, "uploads/a.bin", ossfs.MultipartInitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UploadPart(ctx, "uploads/a.bin", uid, 2, bytes.NewReader([]byte("bb")), 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UploadPart(ctx, "uploads/a.bin", uid, 1, bytes.NewReader([]byte("a")), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	parts, err := lister.ListParts(ctx, "uploads/a.bin", uid)
+	if err != nil || len(parts) != 2 || parts[0].PartNumber != 1 || parts[1].PartNumber != 2 || parts[1].Size != 2 {
+		t.Fatalf("unexpected ListParts: parts=%+v err=%v", parts, err)
+	}
+	uploads, err := lister.ListMultipartUploads(ctx, "uploads/")
+	if err != nil || len(uploads) != 1 || uploads[0].UploadID != uid {
+		t.Fatalf("unexpected ListMultipartUploads: uploads=%+v err=%v", uploads, err)
+	}
+	none, err := lister.ListMultipartUploads(ctx, "other/")
+	if err != nil || len(none) != 0 {
+		t.Fatalf("expected 0 uploads for other/, got %+v err=%v", none, err)
+	}
+	if _, err := lister.ListParts(ctx, "uploads/a.bin", "missing-id"); !errors.Is(err, ossfs.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing uploadID, got %v", err)
+	}
+}

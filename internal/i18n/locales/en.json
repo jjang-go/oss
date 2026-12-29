@@ -80,6 +80,7 @@
   "reason.empty_relative_path": "empty relative path",
   "reason.below_managed_threshold": "below managed transfer threshold",
   "reason.managed_filter_unsupported": "filter unsupported by managed provider",
+  "reason.resumed": "resumed transfer",
   "cli.migrate.summary_header": "Migration Summary (strategy: {{.Strategy}}, local relay: {{.Relay}})",
   "cli.migrate.relay_no": "no",
   "cli.migrate.relay_yes": "yes",
@@ -107,5 +108,7 @@
   "tui.help": "j/k move  enter open  backspace up  / filter  p profile  r refresh  d delete  L lang  q quit",
   "cli.auth.saved": "Saved secret to {{.Ref}}",
   "cli.auth.deleted": "Deleted secret from {{.Ref}}",
-  "cli.auth.check_ok": "Auth OK (profile: {{.Profile}}, mode: {{.Mode}})"
+  "cli.auth.check_ok": "Auth OK (profile: {{.Profile}}, mode: {{.Mode}})",
+  "cli.multipart.empty": "No incomplete multipart uploads.",
+  "cli.multipart.clean_summary": "Aborted {{.Aborted}} incomplete upload(s) (failed: {{.Failed}})"
 }

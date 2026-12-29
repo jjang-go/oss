@@ -140,6 +140,13 @@ func TestAzBlobMetadataAndBlockIDEncoding(t *testing.T) {
 	b2, err := base64.StdEncoding.DecodeString(id2)
 	require.NoError(t, err)
 	assert.Equal(t, len(b1), len(b2))
+
+	uid, partNum, ok := parseBlockID(id2)
+	require.True(t, ok)
+	assert.Equal(t, "deadbeef", uid)
+	assert.Equal(t, 12345, partNum)
+	_, _, ok = parseBlockID("not-valid-base64!")
+	assert.False(t, ok)
 }
 
 type countingS3GetStore struct {

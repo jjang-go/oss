@@ -42,9 +42,10 @@ type pendingMultipartPart struct {
 }
 
 type pendingMultipart struct {
-	key   string
-	opts  ossfs.MultipartInitOptions
-	parts map[int]pendingMultipartPart
+	key       string
+	opts      ossfs.MultipartInitOptions
+	initiated time.Time
+	parts     map[int]pendingMultipartPart
 }
 
 // Store는 메모리 안에서 ossfs.Store, ServerSideCopier, BatchDeleter, MultipartUploader를 구현한다.
@@ -458,7 +459,8 @@ func (s *Store) CreateMultipart(_ context.Context, key string, opts ossfs.Multip
 			ChecksumSHA256: opts.ChecksumSHA256,
 			Metadata:       ossfs.FilterUserMetadata(opts.Metadata),
 		},
-		parts: make(map[int]pendingMultipartPart),
+		initiated: time.Now().UTC(),
+		parts:     make(map[int]pendingMultipartPart),
 	}
 	return id, nil
 }
@@ -589,6 +591,58 @@ func (s *Store) AbortMultipart(_ context.Context, key, uploadID string) error {
 		delete(s.uploads, uploadID)
 	}
 	return nil
+}
+
+// ListParts는 지정 세션에 업로드된 파트 목록을 번호 오름차순으로 반환한다(MultipartLister 구현).
+func (s *Store) ListParts(_ context.Context, key, uploadID string) ([]ossfs.UploadedPart, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	sess, ok := s.uploads[uploadID]
+	if !ok || sess.key != clean {
+		return nil, fmt.Errorf("%w: multipart upload %s", ossfs.ErrNotFound, uploadID)
+	}
+	parts := make([]ossfs.UploadedPart, 0, len(sess.parts))
+	for num, p := range sess.parts {
+		parts = append(parts, ossfs.UploadedPart{
+			PartNumber: num,
+			Size:       int64(len(p.data)),
+			ETag:       p.etag,
+		})
+	}
+	sort.Slice(parts, func(i, j int) bool { return parts[i].PartNumber < parts[j].PartNumber })
+	return parts, nil
+}
+
+// ListMultipartUploads는 prefix에 일치하는 미완료 멀티파트 세션 목록을 반환한다(MultipartLister 구현).
+func (s *Store) ListMultipartUploads(_ context.Context, prefix string) ([]ossfs.MultipartUploadInfo, error) {
+	cleanPrefix, err := ossfs.CleanPrefix(prefix)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ossfs.MultipartUploadInfo, 0)
+	for id, sess := range s.uploads {
+		if cleanPrefix != "" && !strings.HasPrefix(sess.key, cleanPrefix) {
+			continue
+		}
+		out = append(out, ossfs.MultipartUploadInfo{
+			Key:       sess.key,
+			UploadID:  id,
+			Initiated: sess.initiated,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].UploadID < out[j].UploadID
+	})
+	return out, nil
 }
 
 // Close는 인메모리 저장소에서는 정리할 외부 리소스가 없어 nil을 반환한다.

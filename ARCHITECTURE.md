@@ -10,23 +10,23 @@
 
 ### `pkg/ossfs`
 
-외부 프로젝트에서도 단독으로 재사용할 수 있는 표준 라이브러리 전용 Object Storage 공용 패키지다. 핵심 이름: `Store`, `Logger`, `Field`, `NopLogger`, `AuthConfig`, `DriverConfig`, `ObjectInfo`, `SystemMetadata`, `MetadataMode`, `MetadataModeBestEffort`, `MetadataModeStrict`, `MetadataModeSkip`, `MetadataUpdateOptions`, `MetadataUpdater`, `AsMetadataUpdater`, `PrepareTransferMetadata`, `EncodeAzureMetaKey`, `DecodeAzureMetaKey`, `EncodeMetadataValue`, `DecodeMetadataValue`, `SplitMetadata`, `ListOptions`, `ListPage`, `GetOptions`, `PutOptions`, `CleanKey`, `CleanPrefix`, `ServerSideCopier`, `BatchDeleter`, `Presigner`, `CompletedPart`, `MultipartInitOptions`, `MultipartUploader`, `URLCopyOptions`, `URLCopier`, `AsCapability`, `AsMultipartUploader`, `AsURLCopier`, `AsIOFS`, `Register`, `Open`, `WithLogging`, `WithRetry`, `WithProgress`, `ComputeFileDigests`, `ComputeMultipartETag`, `Filter`, `CompiledFilter`, `ParseKeysReader`, `LoadKeysFile`, `CompareStrategy`, `AutoStrategy`, `ETagStrategy`, `SizeModTimeStrategy`, `Syncer`, `Reason*`.
+외부 프로젝트에서도 단독으로 재사용할 수 있는 표준 라이브러리 전용 Object Storage 공용 패키지다. 핵심 이름: `Store`, `Logger`, `Field`, `NopLogger`, `AuthConfig`, `DriverConfig`, `ObjectInfo`, `SystemMetadata`, `MetadataMode`, `MetadataModeBestEffort`, `MetadataModeStrict`, `MetadataModeSkip`, `MetadataUpdateOptions`, `MetadataUpdater`, `AsMetadataUpdater`, `UploadedPart`, `MultipartUploadInfo`, `MultipartLister`, `AsMultipartLister`, `DownloadCheckpoint`, `UploadCheckpoint`, `PrepareTransferMetadata`, `EncodeAzureMetaKey`, `DecodeAzureMetaKey`, `EncodeMetadataValue`, `DecodeMetadataValue`, `SplitMetadata`, `ListOptions`, `ListPage`, `GetOptions`, `PutOptions`, `CleanKey`, `CleanPrefix`, `ServerSideCopier`, `BatchDeleter`, `Presigner`, `CompletedPart`, `MultipartInitOptions`, `MultipartUploader`, `URLCopyOptions`, `URLCopier`, `AsCapability`, `AsMultipartUploader`, `AsURLCopier`, `AsIOFS`, `Register`, `Open`, `WithLogging`, `WithRetry`, `WithProgress`, `ComputeFileDigests`, `ComputeMultipartETag`, `Filter`, `CompiledFilter`, `ParseKeysReader`, `LoadKeysFile`, `CompareStrategy`, `AutoStrategy`, `ETagStrategy`, `SizeModTimeStrategy`, `Syncer`, `Reason*`.
 
 ### `pkg/ossfs/driver/memory`
 
-테스트와 로컬 시뮬레이션을 위한 스레드 안전한 인메모리 드라이버다. `ContentMD5`·`ChecksumSHA256` 검증과 `ServerSideCopier`, `BatchDeleter`, `MultipartUploader`, `MetadataUpdater`를 구현한다. 핵심 이름: `Store`, `New`, `ActiveMultipartCount`.
+테스트와 로컬 시뮬레이션을 위한 스레드 안전한 인메모리 드라이버다. `ContentMD5`·`ChecksumSHA256` 검증과 `ServerSideCopier`, `BatchDeleter`, `MultipartUploader`, `MultipartLister`, `MetadataUpdater`를 구현한다. 핵심 이름: `Store`, `New`, `ActiveMultipartCount`.
 
 ### `pkg/ossfs/driver/s3`
 
-AWS SDK for Go v2 기반 `s3` 및 `s3-compat` 드라이버다. `s3-compat`은 경로 스타일 주소 지정과 필수 시 체크섬 계산 옵션을 기본으로 켜며 6개 HTTP 시스템 헤더·`VersionID`·`Encryption`·`MetadataUpdater`(자기 `CopyObject(REPLACE)` 및 5 GiB 초과 `UploadPartCopy`)를 지원한다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
+AWS SDK for Go v2 기반 `s3` 및 `s3-compat` 드라이버다. `s3-compat`은 경로 스타일 주소 지정과 필수 시 체크섬 계산 옵션을 기본으로 켜며 6개 HTTP 시스템 헤더·`VersionID`·`Encryption`·`MultipartLister`(`ListParts`/`ListMultipartUploads`)·`MetadataUpdater`(자기 `CopyObject(REPLACE)` 및 5 GiB 초과 `UploadPartCopy`)를 지원한다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
 
 ### `pkg/ossfs/driver/azblob`
 
-Azure SDK for Go(`sdk/storage/azblob`, `sdk/azidentity`) 기반 `azblob` 드라이버다. Connection String, SAS 토큰, SharedKey(`static`/`env`/`keyring`), `DefaultAzureCredential`(`native`) 인증을 지원하며 `MultipartUploader`(Block Blob), `Presigner`(SAS), `URLCopier`(`Put Blob/Block From URL` 무중계 Pull), `ServerSideCopier`, `BatchDeleter`, `MetadataUpdater`(`SetHTTPHeaders` 시 `ContentMD5` 보존 + `SetMetadata`)를 구현한다. 메타데이터 키 제약(`oss-sha256` ↔ `oss_sha256` 및 `ossk_` 가역 인코딩)과 비-ASCII 값 인코딩을 자동 변환한다. 핵심 이름: `Store`, `New`, `NewWithServiceClient`, `Options`, `DefaultURLCopyThreshold`.
+Azure SDK for Go(`sdk/storage/azblob`, `sdk/azidentity`) 기반 `azblob` 드라이버다. Connection String, SAS 토큰, SharedKey(`static`/`env`/`keyring`), `DefaultAzureCredential`(`native`) 인증을 지원하며 `MultipartUploader`(Block Blob), `MultipartLister`(`GetBlockList(Uncommitted)`·`UncommittedBlobs`), `Presigner`(SAS), `URLCopier`(`Put Blob/Block From URL` 무중계 Pull), `ServerSideCopier`, `BatchDeleter`, `MetadataUpdater`(`SetHTTPHeaders` 시 `ContentMD5` 보존 + `SetMetadata`)를 구현한다. 메타데이터 키 제약(`oss-sha256` ↔ `oss_sha256` 및 `ossk_` 가역 인코딩)과 비-ASCII 값 인코딩을 자동 변환한다. 핵심 이름: `Store`, `New`, `NewWithServiceClient`, `Options`, `DefaultURLCopyThreshold`.
 
 ### `pkg/ossfs/driver/gcs`
 
-Google Cloud Go SDK(`cloud.google.com/go/storage`) 기반 `gcs` 드라이버다. ADC(`native`), 서비스 계정/사용자 인증 JSON(`static`/`env`/`keyring`), 자격 증명 파일(`credentials_file`)을 지원하며 `ServerSideCopier`(`CopierFrom`), `MultipartUploader`(`ComposerFrom` 기반, 32개 초과 시 다단계 병합 및 임시 컴포넌트 정리), `Presigner`(V4 Signed URL), `BatchDeleter`, `MetadataUpdater`(`ObjectHandle.Update`)를 구현한다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
+Google Cloud Go SDK(`cloud.google.com/go/storage`) 기반 `gcs` 드라이버다. ADC(`native`), 서비스 계정/사용자 인증 JSON(`static`/`env`/`keyring`), 자격 증명 파일(`credentials_file`)을 지원하며 `ServerSideCopier`(`CopierFrom`), `MultipartUploader`(`ComposerFrom` 기반, 32개 초과 시 다단계 병합 및 임시 컴포넌트 정리), `MultipartLister`(임시 파트 프리픽스 조회), `Presigner`(V4 Signed URL), `BatchDeleter`, `MetadataUpdater`(`ObjectHandle.Update` 및 삭제·교체 시 `CopierFrom` 자기 복사)를 구현한다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
 
 ### `internal/config`
 
@@ -58,7 +58,7 @@ Bubbletea + Lipgloss 기반 대화형 탐색기다. 런타임 언어 전환(`L` 
 
 ### `cmd/oss`
 
-Cobra 기반 CLI 진입점과 서브커맨드(`auth`, `profile`, `ls`, `stat`, `meta`, `cp`, `rm`, `sync`, `migrate`, `tui`)다. 핵심 이름: `NewRootCmd`, `Options`, `StoreOpener`.
+Cobra 기반 CLI 진입점과 서브커맨드(`auth`, `profile`, `ls`, `stat`, `meta`, `cp`, `rm`, `sync`, `multipart`, `migrate`, `tui`)다. 핵심 이름: `NewRootCmd`, `Options`, `StoreOpener`.
 
 ### `internal/app`
 

@@ -808,6 +808,91 @@ func (s *Store) AbortMultipart(ctx context.Context, key, uploadID string) error 
 	return nil
 }
 
+// ListParts는 지정 UploadId에 이미 업로드된 파트 목록을 페이지네이션으로 모두 조회한다(MultipartLister 구현).
+func (s *Store) ListParts(ctx context.Context, key, uploadID string) ([]ossfs.UploadedPart, error) {
+	clean, err := ossfs.CleanKey(key)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		parts  []ossfs.UploadedPart
+		marker *string
+	)
+	for {
+		out, err := s.client.ListParts(ctx, &awss3.ListPartsInput{
+			Bucket:           aws.String(s.bucket),
+			Key:              aws.String(clean),
+			UploadId:         aws.String(uploadID),
+			PartNumberMarker: marker,
+		})
+		if err != nil {
+			return nil, mapS3Error(err, clean)
+		}
+		for _, p := range out.Parts {
+			parts = append(parts, ossfs.UploadedPart{
+				PartNumber: int(aws.ToInt32(p.PartNumber)),
+				Size:       aws.ToInt64(p.Size),
+				ETag:       ossfs.CleanETag(aws.ToString(p.ETag)),
+			})
+		}
+		if !aws.ToBool(out.IsTruncated) || out.NextPartNumberMarker == nil || *out.NextPartNumberMarker == "" {
+			break
+		}
+		marker = out.NextPartNumberMarker
+	}
+	sort.Slice(parts, func(i, j int) bool { return parts[i].PartNumber < parts[j].PartNumber })
+	return parts, nil
+}
+
+// ListMultipartUploads는 버킷에 남아 있는 미완료 멀티파트 업로드 세션 목록을 페이지네이션으로 모두 조회한다(MultipartLister 구현).
+func (s *Store) ListMultipartUploads(ctx context.Context, prefix string) ([]ossfs.MultipartUploadInfo, error) {
+	cleanPrefix, err := ossfs.CleanPrefix(prefix)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		uploads        []ossfs.MultipartUploadInfo
+		keyMarker      *string
+		uploadIDMarker *string
+	)
+	for {
+		in := &awss3.ListMultipartUploadsInput{
+			Bucket:         aws.String(s.bucket),
+			KeyMarker:      keyMarker,
+			UploadIdMarker: uploadIDMarker,
+		}
+		// 일부 S3 호환 서버(MinIO 등)는 ListMultipartUploads의 부분 디렉터리 Prefix 필터에서
+		// 누락이 발생하므로 표준 AWS S3에서만 서버 Prefix를 전달하고 클라이언트에서 항상 필터링한다.
+		if cleanPrefix != "" && !s.disableDefaultChecksum {
+			in.Prefix = aws.String(cleanPrefix)
+		}
+		out, err := s.client.ListMultipartUploads(ctx, in)
+		if err != nil {
+			return nil, mapS3Error(err, cleanPrefix)
+		}
+		for _, u := range out.Uploads {
+			k := aws.ToString(u.Key)
+			if cleanPrefix != "" && !strings.HasPrefix(k, cleanPrefix) {
+				continue
+			}
+			uploads = append(uploads, ossfs.MultipartUploadInfo{
+				Key:       k,
+				UploadID:  aws.ToString(u.UploadId),
+				Initiated: aws.ToTime(u.Initiated),
+			})
+		}
+		if !aws.ToBool(out.IsTruncated) || (out.NextKeyMarker == nil && out.NextUploadIdMarker == nil) {
+			break
+		}
+		if aws.ToString(out.NextKeyMarker) == "" && aws.ToString(out.NextUploadIdMarker) == "" {
+			break
+		}
+		keyMarker = out.NextKeyMarker
+		uploadIDMarker = out.NextUploadIdMarker
+	}
+	return uploads, nil
+}
+
 // Close는 AWS SDK HTTP 클라이언트가 별도 정리를 요구하지 않으므로 nil을 반환한다.
 func (s *Store) Close() error { return nil }
 
@@ -997,7 +1082,7 @@ func mapS3Error(err error, key string) error {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {
-		case "NoSuchKey", "NotFound":
+		case "NoSuchKey", "NotFound", "NoSuchUpload":
 			return fmt.Errorf("%w: %s", ossfs.ErrNotFound, key)
 		case "BadDigest", "InvalidDigest":
 			return fmt.Errorf("%w: %s", ossfs.ErrChecksumMismatch, apiErr.ErrorMessage())

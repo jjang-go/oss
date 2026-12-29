@@ -144,3 +144,15 @@ func TestGCSAttrsToInfo3Tier(t *testing.T) {
 	assert.Equal(t, "prod", info.Metadata["app-env"])
 	assert.Equal(t, "한국어-메타", info.Metadata["note"])
 }
+
+func TestParseGCSPartKey(t *testing.T) {
+	uid, partNum, ok := parseGCSPartKey(".oss-tmp/multipart/deadbeef/part-000003")
+	require.True(t, ok)
+	assert.Equal(t, "deadbeef", uid)
+	assert.Equal(t, 3, partNum)
+
+	_, _, ok = parseGCSPartKey(".oss-tmp/multipart/deadbeef/stage-0001")
+	assert.False(t, ok)
+	_, _, ok = parseGCSPartKey("other/path")
+	assert.False(t, ok)
+}
