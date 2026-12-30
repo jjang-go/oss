@@ -337,6 +337,12 @@ func LimitsForDriver(driver string) ProviderMetadataLimits {
 			SupportsExpires:  false,
 			ASCIIValuesOnly:  false,
 		}
+	case "oci":
+		return ProviderMetadataLimits{
+			MaxUserMetaBytes: 4096,
+			SupportsExpires:  false,
+			ASCIIValuesOnly:  true,
+		}
 	default:
 		return ProviderMetadataLimits{
 			MaxUserMetaBytes: 8192,

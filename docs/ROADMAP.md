@@ -1,7 +1,7 @@
 # OSS 프로젝트 로드맵
 
 - 작성일: 2026-12-28
-- 마지막 점검: 2026-12-29
+- 마지막 점검: 2026-12-30
 
 ## 비전
 
@@ -35,6 +35,9 @@
 | **Phase 14** | 완료 | 웹·데스크톱·TUI 기능 연동 (단독 PR) | 필터·메타데이터 편집·멀티파트 정리·`metadataMode` UI/API 노출 | [phase14-ui-integration.md](./specs/phase14-ui-integration.md) |
 | **Phase 15** | 완료 | 추가 매니지드 마이그레이션 어댑터 (단독 PR) | AWS DataSync, Cloudflare R2 Super Slurper, Azure Storage Mover 어댑터 | [phase15-managed-adapters.md](./specs/phase15-managed-adapters.md) |
 | **Phase 16** | 완료 | 실 클라우드 계정 E2E 검증 키트 (단독 PR) | AWS S3 / Azure Blob / GCP GCS 실계정 검증 체크리스트 및 E2E 하네스 | [phase16-cloud-e2e.md](./specs/phase16-cloud-e2e.md) |
+| **Phase 17** | 완료 | Oracle Cloud (OCI Object Storage) 드라이버 (단독 PR) | `pkg/ossfs/driver/oci`, 네이티브 인증 프로브, PAR/WorkRequest 복사·멀티파트·메타데이터 갱신 | [phase17-oci-object-storage.md](./specs/phase17-oci-object-storage.md) |
+| **Phase 18** | 계획 | IBM Cloud Object Storage (COS) v2 드라이버 (단독 PR) | `pkg/ossfs/driver/ibmcos` (`ibm-cos-sdk-go-v2`, IBM IAM OAuth 네이티브 인증) | - |
+| **Phase 19** | 계획 | OpenStack Swift 드라이버 (단독 PR) | `pkg/ossfs/driver/swift` (`gophercloud/v2`, Keystone v3 인증) | - |
 
 ## 의존 순서
 
@@ -63,7 +66,7 @@ Phase 5가 `MultipartUploader`, `URLCopier`, 목적지 Pull 우선 배치 매니
 
 ## 디렉터리 구조
 
-- `pkg/ossfs/`: 외부 재사용 가능한 Object Storage 공용 패키지 및 드라이버(`driver/memory`, `driver/s3`, `driver/azblob`, `driver/gcs`)
+- `pkg/ossfs/`: 외부 재사용 가능한 Object Storage 공용 패키지 및 드라이버(`driver/memory`, `driver/s3`, `driver/azblob`, `driver/gcs`, `driver/oci`)
 - `internal/config/`: Viper 기반 프로파일·환경 변수 설정 로더
 - `internal/secret/`: OS 키체인(`zalando/go-keyring`) 기반 크로스플랫폼 비밀값 저장소
 - `internal/logging/`: `uber-go/zap` 기반 영문 구조화 로거

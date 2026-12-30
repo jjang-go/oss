@@ -40,6 +40,8 @@ export function getDriverLabel(driver: string): string {
       return "Azure Blob";
     case "gcs":
       return "Google GCS";
+    case "oci":
+      return "Oracle OCI";
     case "memory":
       return "Memory";
     default:
@@ -47,7 +49,7 @@ export function getDriverLabel(driver: string): string {
   }
 }
 
-export function getDriverBadgeVariant(driver: string): "default" | "success" | "warning" | "secondary" {
+export function getDriverBadgeVariant(driver: string): "default" | "success" | "warning" | "destructive" | "secondary" {
   switch (driver) {
     case "s3":
       return "warning";
@@ -55,6 +57,8 @@ export function getDriverBadgeVariant(driver: string): "default" | "success" | "
       return "default";
     case "gcs":
       return "success";
+    case "oci":
+      return "destructive";
     default:
       return "secondary";
   }

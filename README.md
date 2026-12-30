@@ -6,7 +6,7 @@
 
 ## 목적과 주요 기능
 
-현재 **Phase 1 ~ Phase 16** 범위가 구현되어 있다.
+현재 **Phase 1 ~ Phase 17** 범위가 구현되어 있다(Phase 18 IBM COS · Phase 19 OpenStack Swift 예정).
 
 - **독립 공용 패키지(`pkg/ossfs`)**: CLI·웹·GUI·로거 의존성이 없는 순수 Go 표준 라이브러리 패키지로 `Store`, `Logger`, 선택 기능(`ServerSideCopier`, `BatchDeleter`, `Presigner`) + `AsCapability`, Go 표준 `io/fs.FS` 어댑터(`AsIOFS`), 레지스트리, 미들웨어(`WithLogging`, `WithRetry`, `WithProgress`)를 제공한다.
 - **영문 로그(`uber-go/zap`) 및 다국어(i18n)**: 런타임 오류와 로그는 영어로 통일하며, 기본 표시 언어는 영어(`en`)다. `--lang ko`(또는 `OSS_LANG`, 설정 파일 `language`)로 한국어 전환이 가능하며, 새 언어는 `internal/i18n/locales/<lang>.json` 파일만 추가해 확장할 수 있다.
@@ -14,6 +14,7 @@
 - **AWS S3 / S3 호환 드라이버(`driver/s3`)**: AWS SDK for Go v2 기반으로 `s3`와 `s3-compat`(MinIO, Cloudflare R2, Garage, RustFS 등)을 지원한다. `s3-compat`은 경로 스타일 주소 지정과 `RequestChecksumCalculationWhenRequired` 옵션을 기본 적용해 비호환 501 오류를 피한다.
 - **Microsoft Azure Blob Storage 드라이버(`driver/azblob`)**: Azure SDK for Go 기반으로 `azblob`을 지원한다. `DefaultAzureCredential`(`native`), Connection String, Account Key(OS 키체인/환경 변수 참조), SAS 토큰을 지원하며, `Put Blob/Block From URL` 기반 무중계 `url-pull`과 Block Blob 멀티파트 업로드를 제공한다.
 - **Google Cloud Storage 드라이버(`driver/gcs`) 및 STS Pull 어댑터(`internal/migrate/sts`)**: Google Cloud Go SDK 기반으로 `gcs`를 지원하며, ADC(`native`), 서비스 계정 JSON(`keyring`/`env`), `credentials_file` 인증, `CopierFrom` 서버사이드 복사, `ComposerFrom` 멀티파트 병합, V4 Signed URL을 제공한다. `OSS_GCP_PROJECT` 설정 시 Storage Transfer Service(`gcp-sts`) 기반 GCS 목적지 Pull 배치 이전을 자동 연동한다.
+- **Oracle Cloud (OCI) Object Storage 드라이버(`driver/oci`)**: 공식 `oci-go-sdk/v65` 기반으로 `oci`를 지원하며, `~/.oci/config`·Resource/Instance Principal(`native`) 인증, Namespace 자동 조회, WorkRequest 기반 서버사이드 복사·메타데이터 갱신, PAR 사전 서명 URL, 멀티파트 업로드/조회를 제공한다.
 - **최소 데이터 이동 동기화 및 공용 필터**: `AutoStrategy`(크기 → SHA-256 → MD5/ETag → 멀티파트 ETag → 크기+수정 시각), `ETagStrategy`, `SizeModTimeStrategy`로 변경된 파일만 전송하고, 공용 `ossfs.Filter`(`--include-prefix`, `--exclude-prefix`, `--include-suffix`, `--exclude-suffix`, `--include`, `--exclude`, `--key`, `--keys-file`)를 `oss sync`와 `oss migrate` 모두에서 지원한다. 포함 접두어 지정 시 서버사이드 `List(Prefix)` 조회를 최적화하고, `--delete` 사용 시 필터 범위 밖 파일·객체를 보호한다.
 - **블록·파트 델타 업로드(`DeltaUploader`, Fixed + FastCDC)**: `oss cp --delta` / `oss sync --delta`로 변경되지 않은 조각은 서버 내부에서 재사용하고 바뀐 조각만 전송하며, `--chunking cdc` 지정 시 Normalized FastCDC 가변 청크 분할로 앞부분 삽입·삭제에도 오프셋이 밀린 블록·파트를 재사용한다(Azure Blob `GetBlockList(Committed)`, S3/호환 시프트 `UploadPartCopy` 5 MiB+, GCS 끝부분 Append `Compose`). 조건 미충족 시 일반 전체 업로드로 안전하게 폴백한다.
 - **대용량 이어받기·이어올리기(Resume)**: `oss cp --resume` / `oss sync --resume`으로 다운로드 중단 시 `.oss.part`·메타 기반 Range 이어받기(원격 ETag 변경 시 자동 재다운로드), 업로드 중단 시 체크포인트와 `MultipartLister`(S3 `ListParts`, Azure `GetBlockList(Uncommitted)`, GCS 임시 파트) 기반 파트/블록 이어올리기를 지원한다. 방치된 미완료 세션은 `oss multipart list` / `clean`으로 조회·정리한다.
