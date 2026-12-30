@@ -1,5 +1,12 @@
 // 웹(Echo v5 REST + SSE)과 데스크톱(Wails 바인딩 + 이벤트)을 단일 인터페이스로 추상화한다.
-// App.tsx 등 UI 컴포넌트는 실행 환경을 직접 알지 않고 OssApiClient만 호출한다.
+// UI 컴포넌트는 실행 환경을 직접 알지 않고 OssApiClient만 호출한다.
+
+export class UnauthorizedError extends Error {
+  constructor(message = "unauthorized") {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
+}
 
 export interface ProfileSummary {
   name: string;
@@ -52,6 +59,17 @@ export interface MetadataUpdateOptions {
   metadata?: Record<string, string>;
   replaceMetadata?: boolean;
   deleteKeys?: string[];
+}
+
+export interface BatchDeleteError {
+  key: string;
+  error: string;
+}
+
+export interface BatchDeleteResult {
+  deleted: number;
+  failed: number;
+  errors?: BatchDeleteError[];
 }
 
 export interface MultipartUploadInfo {
@@ -119,12 +137,21 @@ export interface OssApiClient {
   listObjects(profile: string, prefix: string): Promise<ListPage>;
   statObject(profile: string, key: string): Promise<ObjectInfo>;
   updateMetadata(profile: string, key: string, opts: MetadataUpdateOptions): Promise<ObjectInfo>;
+  copyObject(profile: string, srcKey: string, dstKey: string): Promise<ObjectInfo>;
   deleteObject(profile: string, key: string): Promise<void>;
+  deleteObjects(profile: string, keys: string[]): Promise<BatchDeleteResult>;
   listMultiparts(profile: string, prefix: string): Promise<MultipartUploadInfo[]>;
   abortMultipart(profile: string, key: string, uploadId: string): Promise<void>;
   cleanMultiparts(profile: string, prefix: string, olderThanSeconds: number): Promise<MultipartCleanResult>;
-  uploadFile?(profile: string, key: string, file: File): Promise<ObjectInfo>;
+  uploadFile?(
+    profile: string,
+    key: string,
+    file: File,
+    onProgress?: (loaded: number, total: number) => void,
+  ): Promise<ObjectInfo>;
   downloadUrl?(profile: string, key: string): string;
+  previewUrl?(profile: string, key: string): string;
+  fetchTextPreview?(profile: string, key: string, maxBytes?: number): Promise<string>;
   startMigration(req: MigrateRequest): Promise<JobInfo>;
   listJobs(): Promise<JobInfo[]>;
   subscribeEvents(onEvent: (ev: JobEvent) => void): () => void;
@@ -138,7 +165,7 @@ export class HttpApiClient implements OssApiClient {
     this.token = token;
   }
 
-  private headers(): HeadersInit {
+  private headers(): Record<string, string> {
     const h: Record<string, string> = {};
     if (this.token) {
       h.Authorization = `Bearer ${this.token}`;
@@ -151,6 +178,10 @@ export class HttpApiClient implements OssApiClient {
       ...init,
       headers: { ...this.headers(), ...(init?.headers ?? {}) },
     });
+    if (res.status === 401) {
+      const body = await res.json().catch(() => ({ error: "unauthorized" }));
+      throw new UnauthorizedError(body.error || "unauthorized");
+    }
     if (!res.ok) {
       const body = await res.json().catch(() => ({ error: res.statusText }));
       throw new Error(body.error || `HTTP ${res.status}`);
@@ -180,10 +211,26 @@ export class HttpApiClient implements OssApiClient {
     });
   }
 
+  copyObject(profile: string, srcKey: string, dstKey: string) {
+    return this.json<ObjectInfo>(`/api/profiles/${encodeURIComponent(profile)}/copy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ srcKey, dstKey }),
+    });
+  }
+
   async deleteObject(profile: string, key: string) {
     const q = new URLSearchParams({ key });
     await this.json(`/api/profiles/${encodeURIComponent(profile)}/objects?${q.toString()}`, {
       method: "DELETE",
+    });
+  }
+
+  deleteObjects(profile: string, keys: string[]) {
+    return this.json<BatchDeleteResult>(`/api/profiles/${encodeURIComponent(profile)}/objects/batch-delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys }),
     });
   }
 
@@ -207,20 +254,50 @@ export class HttpApiClient implements OssApiClient {
     });
   }
 
-  async uploadFile(profile: string, key: string, file: File) {
-    const form = new FormData();
-    form.append("key", key);
-    form.append("file", file);
-    const res = await fetch(`/api/profiles/${encodeURIComponent(profile)}/upload`, {
-      method: "POST",
-      headers: this.headers(),
-      body: form,
+  uploadFile(
+    profile: string,
+    key: string,
+    file: File,
+    onProgress?: (loaded: number, total: number) => void,
+  ): Promise<ObjectInfo> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `/api/profiles/${encodeURIComponent(profile)}/upload`);
+      if (this.token) {
+        xhr.setRequestHeader("Authorization", `Bearer ${this.token}`);
+      }
+      xhr.upload.onprogress = (ev) => {
+        if (onProgress && ev.lengthComputable) {
+          onProgress(ev.loaded, ev.total);
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status === 401) {
+          reject(new UnauthorizedError("unauthorized"));
+          return;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText) as ObjectInfo);
+          } catch {
+            reject(new Error("invalid JSON response"));
+          }
+          return;
+        }
+        try {
+          const parsed = JSON.parse(xhr.responseText) as { error?: string };
+          reject(new Error(parsed.error || `HTTP ${xhr.status}`));
+        } catch {
+          reject(new Error(`HTTP ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("network error during upload"));
+
+      const form = new FormData();
+      form.append("key", key);
+      form.append("file", file);
+      xhr.send(form);
     });
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(body.error || `HTTP ${res.status}`);
-    }
-    return res.json() as Promise<ObjectInfo>;
   }
 
   downloadUrl(profile: string, key: string) {
@@ -229,6 +306,30 @@ export class HttpApiClient implements OssApiClient {
       q.set("token", this.token);
     }
     return `/api/profiles/${encodeURIComponent(profile)}/download?${q.toString()}`;
+  }
+
+  previewUrl(profile: string, key: string) {
+    const q = new URLSearchParams({ key, inline: "1" });
+    if (this.token) {
+      q.set("token", this.token);
+    }
+    return `/api/profiles/${encodeURIComponent(profile)}/download?${q.toString()}`;
+  }
+
+  async fetchTextPreview(profile: string, key: string, maxBytes = 2 * 1024 * 1024) {
+    const q = new URLSearchParams({ key, inline: "1" });
+    const res = await fetch(`/api/profiles/${encodeURIComponent(profile)}/download?${q.toString()}`, {
+      headers: this.headers(),
+    });
+    if (res.status === 401) {
+      throw new UnauthorizedError("unauthorized");
+    }
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const buf = await res.arrayBuffer();
+    const slice = buf.byteLength > maxBytes ? buf.slice(0, maxBytes) : buf;
+    return new TextDecoder("utf-8", { fatal: false }).decode(slice);
   }
 
   startMigration(req: MigrateRequest) {
@@ -265,7 +366,9 @@ interface WailsWindow extends Window {
         ListObjects: (profile: string, prefix: string, recursive: boolean, limit: number) => Promise<ListPage>;
         StatObject: (profile: string, key: string) => Promise<ObjectInfo>;
         UpdateObjectMetadata: (profile: string, key: string, opts: MetadataUpdateOptions) => Promise<ObjectInfo>;
+        CopyObject: (profile: string, srcKey: string, dstKey: string) => Promise<ObjectInfo>;
         DeleteObject: (profile: string, key: string) => Promise<void>;
+        DeleteObjects: (profile: string, keys: string[]) => Promise<BatchDeleteResult>;
         ListMultipartUploads: (profile: string, prefix: string) => Promise<MultipartUploadInfo[]>;
         AbortMultipartUpload: (profile: string, key: string, uploadId: string) => Promise<void>;
         CleanMultipartUploads: (profile: string, prefix: string, olderThanSeconds: number) => Promise<MultipartCleanResult>;
@@ -305,8 +408,16 @@ export class WailsApiClient implements OssApiClient {
     return this.app.UpdateObjectMetadata(profile, key, opts);
   }
 
+  copyObject(profile: string, srcKey: string, dstKey: string) {
+    return this.app.CopyObject(profile, srcKey, dstKey);
+  }
+
   deleteObject(profile: string, key: string) {
     return this.app.DeleteObject(profile, key);
+  }
+
+  deleteObjects(profile: string, keys: string[]) {
+    return this.app.DeleteObjects(profile, keys);
   }
 
   listMultiparts(profile: string, prefix: string) {

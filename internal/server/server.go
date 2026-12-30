@@ -100,7 +100,11 @@ func New(svc *app.Service, cfg Config) *echo.Echo {
 		}
 		res := c.Response()
 		res.Header().Set("Content-Type", ct)
-		res.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, path.Base(info.Key)))
+		disposition := "attachment"
+		if inline := c.QueryParam("inline"); inline == "1" || inline == "true" {
+			disposition = "inline"
+		}
+		res.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disposition, path.Base(info.Key)))
 		if info.Size > 0 {
 			res.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
 		}
@@ -146,6 +150,21 @@ func New(svc *app.Service, cfg Config) *echo.Echo {
 			return writeError(c, err)
 		}
 		return c.JSON(http.StatusOK, map[string]any{"deleted": true, "key": key})
+	})
+
+	protected.POST("/profiles/:profile/objects/batch-delete", func(c *echo.Context) error {
+		profile := c.Param("profile")
+		var body struct {
+			Keys []string `json:"keys"`
+		}
+		if err := c.Bind(&body); err != nil {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		}
+		res, err := svc.DeleteObjects(c.Request().Context(), profile, body.Keys)
+		if err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(http.StatusOK, res)
 	})
 
 	protected.POST("/profiles/:profile/copy", func(c *echo.Context) error {
