@@ -32,6 +32,10 @@ Google Cloud Go SDK(`cloud.google.com/go/storage`) 기반 `gcs` 드라이버다.
 
 OCI Go SDK(`github.com/oracle/oci-go-sdk/v65/objectstorage`) 기반 `oci` 드라이버다. `~/.oci/config`·Resource/Instance Principal(`native`) 및 raw RSA 키(`static`/`env`/`keyring`) 인증과 `Namespace` 자동 조회를 지원하며 `ServerSideCopier`(`CopyObject` + WorkRequest 폴링), `BatchDeleter`, `MultipartUploader`, `MultipartLister`, `MetadataUpdater`(자기 복사 + `oss-sha256` 보존), `Presigner`(PAR)를 구현한다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
 
+### `pkg/ossfs/driver/ibmcos`
+
+IBM COS Go SDK v2(`github.com/IBM/ibm-cos-sdk-go-v2`) 기반 `ibmcos` 드라이버다. IBM IAM OAuth(API Key + `service_instance_id`)와 HMAC 인증을 지원하며 `ServerSideCopier`, `BatchDeleter`, `MultipartUploader`, `MultipartLister`, `MetadataUpdater`(자기 복사 + `oss-sha256` 보존), `Presigner`(HMAC 전용, `CanPresign()`)를 구현한다. 핵심 이름: `Store`, `New`, `NewWithClient`, `Options`.
+
 ### `internal/config`
 
 Viper로 YAML 설정 파일(`OSS_CONFIG`, `./oss.yaml`, `~/.config/oss/config.yaml`)과 `OSS_*` 환경 변수를 읽어 프로파일, 인증 참조(`auth_mode`, `aws_profile`, `*_env`, `secret_ref`), 기본 표시 언어(`Language`)를 관리한다. 기본 로딩은 YAML 평문 `secret_key`/`session_token`을 차단(`ErrPlaintextSecretInConfig`)하고, AWS/Azure/GCP는 `native`를 기본값으로 정규화하며, 로컬 인증 체인 존재 여부(`ProbeNativeAuth`)를 비밀 원문 읽기 없이 점검한다. 핵심 이름: `AppConfig`, `ProfileConfig`, `Load`, `LoadOptions`, `LoadWithOptions`, `ErrPlaintextSecretInConfig`, `EffectiveAuthMode`, `Validate`, `NativeAuthStatus`, `ProbeNativeAuth`, `Masked`, `ResolveSecrets`, `ToDriverConfig`, `ResolveProfile`.

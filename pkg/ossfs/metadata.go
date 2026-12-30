@@ -318,7 +318,7 @@ type ProviderMetadataLimits struct {
 // LimitsForDriver는 드라이버 이름에 해당하는 메타데이터 제약 기준을 반환한다.
 func LimitsForDriver(driver string) ProviderMetadataLimits {
 	switch strings.ToLower(strings.TrimSpace(driver)) {
-	case "s3", "s3-compat":
+	case "s3", "s3-compat", "ibmcos":
 		return ProviderMetadataLimits{
 			MaxUserMetaBytes: 2048,
 			SupportsExpires:  true,
