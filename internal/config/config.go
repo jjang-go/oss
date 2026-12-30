@@ -34,6 +34,8 @@ type ProfileConfig struct {
 	AuthMode               string `mapstructure:"auth_mode" json:"authMode,omitempty"`
 	AWSProfile             string `mapstructure:"aws_profile" json:"awsProfile,omitempty"`
 	GCPProject             string `mapstructure:"gcp_project" json:"gcpProject,omitempty"`
+	Namespace              string `mapstructure:"namespace" json:"namespace,omitempty"`
+	ConfigProfile          string `mapstructure:"config_profile" json:"configProfile,omitempty"`
 	CredentialsFile        string `mapstructure:"credentials_file" json:"credentialsFile,omitempty"`
 	AccessKey              string `mapstructure:"access_key" json:"accessKey,omitempty"`
 	SecretKey              string `mapstructure:"secret_key" json:"secretKey,omitempty"`
@@ -116,7 +118,7 @@ func (p ProfileConfig) EffectiveAuthMode() string {
 		return "env"
 	}
 	switch strings.ToLower(strings.TrimSpace(p.Driver)) {
-	case "s3", "azblob", "gcs":
+	case "s3", "azblob", "gcs", "oci":
 		return "native"
 	}
 	if p.SecretKey != "" || p.AccessKey != "" {
@@ -179,6 +181,15 @@ func (p ProfileConfig) ToDriverConfig() ossfs.DriverConfig {
 	}
 	if p.GCPProject != "" {
 		cfg.Extra["gcpProject"] = p.GCPProject
+	}
+	if p.Namespace != "" {
+		cfg.Extra["namespace"] = p.Namespace
+	}
+	if p.ConfigProfile != "" {
+		cfg.Extra["configProfile"] = p.ConfigProfile
+		if cfg.Auth.Profile == "" {
+			cfg.Auth.Profile = p.ConfigProfile
+		}
 	}
 	if p.CredentialsFile != "" {
 		cfg.Extra["credentialsFile"] = p.CredentialsFile

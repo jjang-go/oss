@@ -20,6 +20,7 @@ import (
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/azblob"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/gcs"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/memory"
+	_ "github.com/jjang-go/oss/pkg/ossfs/driver/oci"
 	_ "github.com/jjang-go/oss/pkg/ossfs/driver/s3"
 )
 

@@ -96,6 +96,25 @@ func ProbeNativeAuth(profileName string, prof ProfileConfig) NativeAuthStatus {
 		}
 		return NativeAuthStatus{Ready: false, LoginHint: hint}
 
+	case "oci":
+		hint := "oci session authenticate"
+		if cf := strings.TrimSpace(prof.CredentialsFile); cf != "" && fileExists(cf) {
+			return NativeAuthStatus{Ready: true, Source: "file:credentials_file", LoginHint: hint}
+		}
+		if hasEnv("OCI_RESOURCE_PRINCIPAL_VERSION") {
+			return NativeAuthStatus{Ready: true, Source: "env:OCI_RESOURCE_PRINCIPAL_VERSION", LoginHint: hint}
+		}
+		if hasEnv("OCI_CLI_AUTH") {
+			return NativeAuthStatus{Ready: true, Source: "env:OCI_CLI_AUTH", LoginHint: hint}
+		}
+		if cfgPath := strings.TrimSpace(os.Getenv("OCI_CONFIG_FILE")); cfgPath != "" && fileExists(cfgPath) {
+			return NativeAuthStatus{Ready: true, Source: "file:OCI_CONFIG_FILE", LoginHint: hint}
+		}
+		if home != "" && fileExists(filepath.Join(home, ".oci", "config")) {
+			return NativeAuthStatus{Ready: true, Source: "file:~/.oci/config", LoginHint: hint}
+		}
+		return NativeAuthStatus{Ready: false, LoginHint: hint}
+
 	default:
 		hint := fmt.Sprintf("printf '%%s' '<SECRET>' | oss auth set-secret %s", profileName)
 		return NativeAuthStatus{Ready: false, LoginHint: hint}

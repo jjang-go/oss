@@ -246,3 +246,30 @@ func TestResolveSecretsNativeEnvAndKeyring(t *testing.T) {
 		t.Fatalf("keyring resolve failed: prof=%+v err=%v", resolvedKr, err)
 	}
 }
+
+func TestOCINativeDefaultAndProbe(t *testing.T) {
+	prof := config.ProfileConfig{
+		Driver:        "oci",
+		Bucket:        "my-oci-bucket",
+		Region:        "ap-seoul-1",
+		Namespace:     "demo-ns",
+		ConfigProfile: "PROD",
+	}
+	if mode := prof.EffectiveAuthMode(); mode != "native" {
+		t.Fatalf("expected native default for oci, got %q", mode)
+	}
+	dCfg := prof.ToDriverConfig()
+	if dCfg.Extra["namespace"] != "demo-ns" || dCfg.Extra["configProfile"] != "PROD" || dCfg.Auth.Profile != "PROD" {
+		t.Fatalf("unexpected oci DriverConfig: %+v", dCfg)
+	}
+
+	tmpFile := filepath.Join(t.TempDir(), "oci-config")
+	if err := os.WriteFile(tmpFile, []byte("[DEFAULT]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OCI_CONFIG_FILE", tmpFile)
+	st := config.ProbeNativeAuth("oci-prod", prof)
+	if !st.Ready || st.Source != "file:OCI_CONFIG_FILE" || st.LoginHint != "oci session authenticate" {
+		t.Fatalf("unexpected ProbeNativeAuth result for oci: %+v", st)
+	}
+}
