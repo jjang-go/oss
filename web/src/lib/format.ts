@@ -42,6 +42,8 @@ export function getDriverLabel(driver: string): string {
       return "Google GCS";
     case "oci":
       return "Oracle OCI";
+    case "ibmcos":
+      return "IBM COS";
     case "memory":
       return "Memory";
     default:
@@ -59,6 +61,8 @@ export function getDriverBadgeVariant(driver: string): "default" | "success" | "
       return "success";
     case "oci":
       return "destructive";
+    case "ibmcos":
+      return "default";
     default:
       return "secondary";
   }

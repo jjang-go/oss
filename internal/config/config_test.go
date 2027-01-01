@@ -273,3 +273,25 @@ func TestOCINativeDefaultAndProbe(t *testing.T) {
 		t.Fatalf("unexpected ProbeNativeAuth result for oci: %+v", st)
 	}
 }
+
+func TestIBMCOSNativeDefaultAndProbe(t *testing.T) {
+	prof := config.ProfileConfig{
+		Driver:            "ibmcos",
+		Bucket:            "my-ibm-bucket",
+		Region:            "us-south",
+		ServiceInstanceID: "crn:v1:bluemix:public:cloud-object-storage:global:a/test::",
+	}
+	if mode := prof.EffectiveAuthMode(); mode != "native" {
+		t.Fatalf("expected native default for ibmcos, got %q", mode)
+	}
+	dCfg := prof.ToDriverConfig()
+	if dCfg.Extra["serviceInstanceId"] != prof.ServiceInstanceID {
+		t.Fatalf("unexpected ibmcos DriverConfig: %+v", dCfg)
+	}
+
+	t.Setenv("IBMCLOUD_API_KEY", "test-api-key")
+	st := config.ProbeNativeAuth("ibm-prod", prof)
+	if !st.Ready || st.Source != "env:IBMCLOUD_API_KEY" || st.LoginHint != "ibmcloud login" {
+		t.Fatalf("unexpected ProbeNativeAuth result for ibmcos: %+v", st)
+	}
+}

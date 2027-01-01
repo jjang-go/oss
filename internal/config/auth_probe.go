@@ -115,6 +115,18 @@ func ProbeNativeAuth(profileName string, prof ProfileConfig) NativeAuthStatus {
 		}
 		return NativeAuthStatus{Ready: false, LoginHint: hint}
 
+	case "ibmcos":
+		hint := "ibmcloud login"
+		for _, env := range []string{"IBMCLOUD_API_KEY", "IC_API_KEY", "IBM_API_KEY", "IBM_COS_API_KEY"} {
+			if hasEnv(env) {
+				return NativeAuthStatus{Ready: true, Source: "env:" + env, LoginHint: hint}
+			}
+		}
+		if home != "" && fileExists(filepath.Join(home, ".bluemix", "config.json")) {
+			return NativeAuthStatus{Ready: true, Source: "file:~/.bluemix/config.json", LoginHint: hint}
+		}
+		return NativeAuthStatus{Ready: false, LoginHint: hint}
+
 	default:
 		hint := fmt.Sprintf("printf '%%s' '<SECRET>' | oss auth set-secret %s", profileName)
 		return NativeAuthStatus{Ready: false, LoginHint: hint}
