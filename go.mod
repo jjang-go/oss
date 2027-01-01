@@ -1,6 +1,6 @@
 module github.com/jjang-go/oss
 
-go 1.27.5
+go 1.26.0
 
 require (
 	cloud.google.com/go/longrunning v1.5.0
